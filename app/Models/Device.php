@@ -38,6 +38,11 @@ class Device extends Model
         'whatsapp_gateway_payload',
         'adb_remote_payload',
         'remox_payload',
+        'latitude',
+        'longitude',
+        'location_accuracy_m',
+        'location_updated_at',
+        'location_visible',
     ];
 
     protected $casts = [
@@ -51,6 +56,11 @@ class Device extends Model
         'whatsapp_gateway_payload' => 'array',
         'adb_remote_payload' => 'array',
         'remox_payload' => 'array',
+        'latitude' => 'float',
+        'longitude' => 'float',
+        'location_accuracy_m' => 'integer',
+        'location_updated_at' => 'datetime',
+        'location_visible' => 'boolean',
     ];
 
     public function user(): BelongsTo

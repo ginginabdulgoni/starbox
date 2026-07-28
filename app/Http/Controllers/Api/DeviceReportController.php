@@ -20,6 +20,9 @@ class DeviceReportController extends Controller
             'timestamp' => ['required', 'date'],
             'appVersion' => ['required', 'string', 'max:191'],
             'userAgent' => ['required', 'string'],
+            'latitude' => ['nullable', 'numeric', 'between:-90,90'],
+            'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'locationAccuracyM' => ['nullable', 'integer', 'min:0'],
             'event' => ['nullable', 'string', 'max:191'],
             'action' => ['nullable', 'string', 'max:191'],
             'machineId' => ['required_without:basic.machineId', 'string', 'max:191'],
@@ -110,6 +113,23 @@ class DeviceReportController extends Controller
             'remox_payload' => $validated['remox_payload'] ?? null,
             'remote_client_id' => $validated['remoteClientId'] ?? null,
         ];
+
+        if (array_key_exists('latitude', $validated) && array_key_exists('longitude', $validated)
+            && ! is_null($validated['latitude']) && ! is_null($validated['longitude'])
+        ) {
+            $existingDevice = Device::where('machine_id', $machineId)->first();
+            $locationChanged = ! $existingDevice
+                || (float) $existingDevice->latitude !== (float) $validated['latitude']
+                || (float) $existingDevice->longitude !== (float) $validated['longitude'];
+
+            $devicePayload['latitude'] = $validated['latitude'];
+            $devicePayload['longitude'] = $validated['longitude'];
+            $devicePayload['location_accuracy_m'] = $validated['locationAccuracyM'] ?? null;
+
+            if ($locationChanged) {
+                $devicePayload['location_updated_at'] = now();
+            }
+        }
 
         if ($machineId) {
             $device = Device::updateOrCreate(
