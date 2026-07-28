@@ -102,6 +102,20 @@
       transform: translateY(-2px) scale(1.01);
       box-shadow: 0 25px 50px rgba(13, 110, 253, 0.4);
     }
+    html {
+      scroll-behavior: smooth;
+    }
+    #download-aplikasi {
+      scroll-margin-top: 1.5rem;
+    }
+    .top-download-cta {
+      background: linear-gradient(135deg, #0d6efd, #6f42c1);
+      border-radius: 1.25rem;
+      box-shadow: 0 16px 40px rgba(13, 110, 253, 0.28);
+    }
+    .top-download-cta .btn {
+      min-width: min(100%, 320px);
+    }
     .hero-illustration {
       position: relative;
       min-height: 360px;
@@ -369,6 +383,22 @@
   @endphp
   <div class="container py-5">
 
+    <section class="top-download-cta text-center text-white p-4 mb-4" aria-label="Download StarBox">
+      <p class="fw-semibold mb-2">Full Unlimited · Tanpa biaya bulanan · Tanpa iklan</p>
+      @if ($release)
+        <a href="#download-aplikasi" class="btn btn-light btn-lg px-5 fw-bold text-primary btn-glow">
+          <span aria-hidden="true">↓</span> Download StarBox Gratis
+        </a>
+      @else
+        <a href="{{ route('releases.archive') }}" class="btn btn-light btn-lg px-5 fw-bold text-primary btn-glow">
+          Lihat Download
+        </a>
+      @endif
+      <p class="small mb-0 mt-2 opacity-75">Gratis tanpa daftar atau login. Pilih versi macOS, Linux, atau Windows.</p>
+    </section>
+
+    @include('partials.free-access-announcement')
+
     <!-- HERO SECTION -->
     <section class="hero-area mb-5">
       <div class="row align-items-center gy-4">
@@ -387,14 +417,14 @@
             </div>
           </div>
           <h1 class="display-5 fw-bold mb-3">{!! nl2br(e($slogan)) !!}</h1>
+          <p class="h5 fw-bold text-primary mb-3">Full Unlimited. Tanpa biaya bulanan. Tanpa iklan.</p>
           <p class="text-muted mb-4">
             StarBox adalah pusat kendali emulator multi-platform — Android, iOS, dan layanan desktop —
             yang membantu Anda mengelola WhatsApp, Shopee, Telegram, dan automation tools lainnya
             dalam satu dashboard. Fokus pada produktivitas, biar StarBox yang mengurus sisanya.
           </p>
           <div class="d-flex flex-wrap gap-3 align-items-center">
-            <a href="{{ route('register') }}" class="btn btn-primary btn-lg px-4 btn-glow">Mulai Sekarang</a>
-            <a href="{{ route('login') }}" class="btn btn-outline-light text-primary btn-lg px-4 bg-white">Masuk</a>
+            <span class="fw-semibold text-success">Gratis · Tanpa daftar · Tanpa login</span>
             <!-- <div class="d-flex flex-column text-muted small">
               <span class="fw-semibold text-dark">99.9% Uptime</span>
               <span>Dukungan 24/7 & Auto Monitoring</span>
@@ -441,12 +471,12 @@
 
     <!-- RELEASE INFO -->
     @if ($release)
-      <div class="release-card card border-0 shadow-sm mb-5">
+      <section id="download-aplikasi" class="release-card card border-0 shadow-sm mb-5" aria-labelledby="download-title" tabindex="-1">
         <div class="card-body">
           <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between mb-3">
             <div>
-              <p class="text-uppercase text-muted small mb-1">Rilis terbaru</p>
-              <h2 class="h4 mb-0">Versi {{ $release->version }} <span class="badge bg-secondary">{{ $release->channel }}</span></h2>
+              <p class="text-uppercase text-primary fw-semibold small mb-1">Pilih download sesuai perangkat</p>
+              <h2 id="download-title" class="h4 mb-0">Download StarBox versi {{ $release->version }} <span class="badge bg-secondary">{{ $release->channel }}</span></h2>
             </div>
             <div class="d-flex flex-column flex-sm-row align-items-sm-center gap-2 mt-3 mt-md-0">
               <div class="text-muted small">Dirilis {{ $release->created_at?->diffForHumans() }}</div>
@@ -512,7 +542,7 @@ xattr -cr StarBox.app</code></pre>
             </div>
           @endif
         </div>
-      </div>
+      </section>
     @endif
 
     @php
@@ -628,8 +658,18 @@ xattr -cr StarBox.app</code></pre>
         Kelola WhatsApp, Shopee, Telegram, dan sistem otomatis lainnya langsung dari satu dashboard.
       </p>
       <div class="d-flex flex-wrap gap-2 justify-content-center">
-        <a href="{{ route('register') }}" class="btn btn-primary btn-lg">Daftar Gratis</a>
-        <a href="{{ route('login') }}" class="btn btn-outline-primary btn-lg">Masuk</a>
+        @if ($release)
+          <a href="#download-aplikasi" class="btn btn-primary btn-lg">Download StarBox Gratis</a>
+        @else
+          <a href="{{ route('releases.archive') }}" class="btn btn-primary btn-lg">Lihat Download</a>
+        @endif
+      </div>
+      <div class="mt-4 pt-4 border-top">
+        <p class="text-muted small mb-3">Akun bersifat opsional untuk pengguna yang ingin mengakses dashboard.</p>
+        <div class="d-flex flex-wrap gap-2 justify-content-center">
+          <a href="{{ route('register') }}" class="btn btn-outline-primary">Daftar</a>
+          <a href="{{ route('login') }}" class="btn btn-outline-secondary">Login</a>
+        </div>
       </div>
       <div class="contact-card mt-5 mx-auto" style="max-width: 780px;">
         <p class="contact-card__subtitle text-center mb-4">

@@ -246,6 +246,12 @@
                         'active' => request()->routeIs('settings.index'),
                     ],
                     [
+                        'label' => 'System Update',
+                        'href' => route('system-update.index'),
+                        'icon' => '🔄',
+                        'active' => request()->routeIs('system-update.*'),
+                    ],
+                    [
                         'label' => 'Wallets',
                         'href' => route('wallets.index'),
                         'icon' => '🏦',

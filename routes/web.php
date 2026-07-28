@@ -18,6 +18,7 @@ use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\Api\RemoxTerminalController;
 use App\Http\Controllers\RemoxController;
 use App\Http\Controllers\StarDeskController;
+use App\Http\Controllers\SystemUpdateController;
 use App\Http\Controllers\TelegramWebhookController;
 use App\Http\Controllers\MikrotikController;
 use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
@@ -62,6 +63,8 @@ Route::middleware('auth')->group(function () {
         Route::post('integrations/telegram-bot/webhook', [IntegrationController::class, 'enableTelegramWebhook'])->name('integrations.telegram.webhook');
         Route::post('integrations/telegram-bot/test', [IntegrationController::class, 'sendTelegramTest'])->name('integrations.telegram.test');
         Route::resource('services', ServiceController::class)->except(['show']);
+        Route::get('system-update', [SystemUpdateController::class, 'index'])->name('system-update.index');
+        Route::post('system-update', [SystemUpdateController::class, 'update'])->name('system-update.update');
     });
     Route::resource('devices', DeviceController::class)->only(['index', 'show', 'destroy']);
     Route::delete('devices-bulk', [DeviceController::class, 'destroyBulk'])->name('devices.destroy-bulk');

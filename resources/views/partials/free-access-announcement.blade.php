@@ -5,6 +5,10 @@
         <strong>StarBox</strong> dapat digunakan <strong>secara gratis tanpa biaya langganan</strong>.
     </p>
     <p class="mb-2">
+        Anda dapat langsung mengunduh dan menggunakan StarBox
+        <strong>tanpa perlu mendaftar atau login</strong>.
+    </p>
+    <p class="mb-2">
         Kami berharap keputusan ini dapat memberikan manfaat yang lebih luas dan memudahkan siapa pun
         yang ingin menggunakan StarBox.
     </p>
