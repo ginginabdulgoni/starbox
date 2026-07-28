@@ -14,6 +14,7 @@
 /.vscode
 /.zed
 /auth.json
+/remote-server
 /node_modules
 /public/build
 /public/hot

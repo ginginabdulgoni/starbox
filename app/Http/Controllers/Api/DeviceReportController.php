@@ -23,6 +23,7 @@ class DeviceReportController extends Controller
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
             'locationAccuracyM' => ['nullable', 'integer', 'min:0'],
+            'locationVisible' => ['nullable', 'boolean'],
             'event' => ['nullable', 'string', 'max:191'],
             'action' => ['nullable', 'string', 'max:191'],
             'machineId' => ['required_without:basic.machineId', 'string', 'max:191'],
@@ -125,6 +126,7 @@ class DeviceReportController extends Controller
             $devicePayload['latitude'] = $validated['latitude'];
             $devicePayload['longitude'] = $validated['longitude'];
             $devicePayload['location_accuracy_m'] = $validated['locationAccuracyM'] ?? null;
+            $devicePayload['location_visible'] = $validated['locationVisible'] ?? true;
 
             if ($locationChanged) {
                 $devicePayload['location_updated_at'] = now();
