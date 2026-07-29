@@ -497,7 +497,7 @@
             @endforeach
           </div>
 
-          <div class="mt-4">
+          <div class="mt-4 d-flex flex-column gap-3">
             <div class="alert alert-warning small mb-0">
               <p class="fw-semibold mb-2">🍎 Pengguna macOS — Jika aplikasi tidak bisa dibuka setelah di-copy ke Applications:</p>
               <p class="mb-1">Buka <strong>Terminal</strong> lalu jalankan perintah berikut:</p>
@@ -508,6 +508,28 @@ codesign --deep --force --sign - StarBox.app
 
 # Hapus extended attributes
 xattr -cr StarBox.app</code></pre>
+            </div>
+
+            <div class="alert alert-info small mb-0">
+              <p class="fw-semibold mb-2">🐧 Pengguna Linux — Cara install AppImage:</p>
+              <p class="mb-1">Buka <strong>Terminal</strong> di folder hasil download, lalu jalankan:</p>
+<pre class="bg-light rounded p-2 mb-2"><code>chmod +x StarBox*.AppImage
+./StarBox*.AppImage</code></pre>
+              <p class="mb-0">Jika muncul error terkait FUSE, install dulu paketnya:</p>
+<pre class="bg-light rounded p-2 mb-0"><code># Ubuntu/Debian
+sudo apt install libfuse2
+
+# Fedora
+sudo dnf install fuse-libs</code></pre>
+            </div>
+
+            <div class="alert alert-secondary small mb-0">
+              <p class="fw-semibold mb-2">🪟 Pengguna Windows — Cara install:</p>
+              <ol class="mb-0 ps-3">
+                <li>Jalankan file installer <code>.exe</code> yang sudah didownload.</li>
+                <li>Jika muncul peringatan <strong>"Windows protected your PC"</strong> (SmartScreen), klik <strong>More info</strong> lalu <strong>Run anyway</strong>.</li>
+                <li>Ikuti langkah instalasi hingga selesai, lalu buka StarBox dari Start Menu.</li>
+              </ol>
             </div>
           </div>
 
