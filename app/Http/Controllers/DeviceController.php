@@ -254,12 +254,15 @@ class DeviceController extends Controller
     private function summarizePayloadTotals($builder): array
     {
         $payloads = (clone $builder)
-            ->select('devices_payload', 'whatsapp_gateway_payload', 'adb_remote_payload')
+            ->select('devices_payload', 'android_emulators_payload', 'whatsapp_gateway_payload', 'adb_remote_payload')
             ->get();
 
         $deviceTotal = 0;
         $deviceActive = 0;
         $deviceStopped = 0;
+        $androidEmulatorTotal = 0;
+        $androidEmulatorActive = 0;
+        $androidEmulatorStopped = 0;
         $whatsappTotal = 0;
         $whatsappConnected = 0;
         $whatsappDisconnected = 0;
@@ -273,6 +276,11 @@ class DeviceController extends Controller
             $deviceTotal += $webDevices->count();
             $deviceActive += $webDevices->filter(fn ($entry) => str_contains(strtolower($entry['status'] ?? ''), 'active'))->count();
             $deviceStopped += $webDevices->filter(fn ($entry) => str_contains(strtolower($entry['status'] ?? ''), 'stop'))->count();
+
+            $androidEmulators = collect($payloadRow->android_emulators_payload['devices'] ?? []);
+            $androidEmulatorTotal += $androidEmulators->count();
+            $androidEmulatorActive += $androidEmulators->filter(fn ($entry) => str_contains(strtolower($entry['status'] ?? ''), 'active'))->count();
+            $androidEmulatorStopped += $androidEmulators->filter(fn ($entry) => str_contains(strtolower($entry['status'] ?? ''), 'stop'))->count();
 
             $whatsappDevices = collect($payloadRow->whatsapp_gateway_payload['devices'] ?? []);
             $whatsappTotal += $whatsappDevices->count();
@@ -307,6 +315,9 @@ class DeviceController extends Controller
             'device_total' => $deviceTotal,
             'device_active' => $deviceActive,
             'device_stopped' => $deviceStopped,
+            'android_emulator_total' => $androidEmulatorTotal,
+            'android_emulator_active' => $androidEmulatorActive,
+            'android_emulator_stopped' => $androidEmulatorStopped,
             'whatsapp_total' => $whatsappTotal,
             'whatsapp_connected' => $whatsappConnected,
             'whatsapp_disconnected' => $whatsappDisconnected,

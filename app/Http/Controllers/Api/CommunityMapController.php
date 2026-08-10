@@ -15,15 +15,18 @@ class CommunityMapController extends Controller
             ->whereNotNull('latitude')
             ->whereNotNull('longitude')
             ->where('location_visible', true)
-            ->where('location_updated_at', '>=', now()->subDays(180))
-            ->orderByDesc('location_updated_at')
+            // Hanya tampilkan instalasi StarBox yang masih mengirim heartbeat
+            // dalam 24 jam terakhir. Lokasi lama tetap tersimpan dan akan tampil
+            // kembali ketika aplikasi aktif serta mengirim laporan berikutnya.
+            ->where('reported_at', '>=', now()->subDay())
+            ->orderByDesc('reported_at')
             ->limit(5000)
-            ->get(['id', 'latitude', 'longitude', 'location_updated_at'])
+            ->get(['id', 'latitude', 'longitude', 'reported_at'])
             ->map(fn (Device $device) => [
                 'id' => $device->id,
                 'latitude' => (float) $device->latitude,
                 'longitude' => (float) $device->longitude,
-                'updated_at' => optional($device->location_updated_at)->toIso8601String(),
+                'updated_at' => optional($device->reported_at)->toIso8601String(),
             ])
             ->values();
 

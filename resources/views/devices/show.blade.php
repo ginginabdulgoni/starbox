@@ -118,6 +118,18 @@
                 </div>
                 <div class="card shadow-sm mt-4">
                     <div class="card-header bg-white">
+                        <h2 class="h6 mb-0">Android Emulator Payload</h2>
+                    </div>
+                    <div class="card-body">
+                        @if ($device->android_emulators_payload)
+                            <pre class="small mb-0">{{ json_encode($device->android_emulators_payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) }}</pre>
+                        @else
+                            <p class="text-muted mb-0">Tidak ada data.</p>
+                        @endif
+                    </div>
+                </div>
+                <div class="card shadow-sm mt-4">
+                    <div class="card-header bg-white">
                         <h2 class="h6 mb-0">WhatsApp Gateway Payload</h2>
                     </div>
                     <div class="card-body">
