@@ -16,6 +16,7 @@
 /auth.json
 /remote-server
 /node_modules
+/remote-server/
 /public/build
 /public/hot
 /public/storage
