@@ -15,6 +15,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   runDeviceInNewWindow: (uid, service) => ipcRenderer.invoke('start-device-new-window', uid, service),
   sendWhatsappMessages: (uid, messages, options) =>
     ipcRenderer.invoke('send-whatsapp-messages', uid, messages, options),
+  // Request integrasi automation melalui proses utama. Ini menghindari aturan
+  // CORS pada renderer saat endpoint billing berada di domain lain.
+  postAutomationJson: (url, payload) =>
+    ipcRenderer.invoke('automation-post-json', url, payload),
   focusDevice: (uid) => ipcRenderer.send('focus-device', uid),
   getDeviceSourceId: (uid) => ipcRenderer.invoke('get-device-source-id', uid),
   showSaveDialogRecording: (name) => ipcRenderer.invoke('show-save-dialog-recording', name),
@@ -38,11 +42,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   log: (message) => ipcRenderer.send('log-message', message),
   getSystemInfo: () => ipcRenderer.invoke('get-system-info'),
-  ensureMonitorWindow: (uid) => ipcRenderer.send('ensure-monitor-window', uid),
+  ensureMonitorWindow: (uid, options) => ipcRenderer.send('ensure-monitor-window', uid, options),
   closeMonitorWindow: (uid) => ipcRenderer.send('close-monitor-window', uid),
   updateAutomationMonitor: (uid, payload) =>
     ipcRenderer.send('automation-monitor-update', uid, payload),
   isDeviceRunning: (uid) => ipcRenderer.invoke('is-device-running', uid),
+  isWhatsAppConnected: (uid) => ipcRenderer.invoke('is-whatsapp-connected', uid),
   setInputGuardState: (uid, enabled) => ipcRenderer.invoke('set-input-guard-state', uid, enabled),
   onTriggerFetchPending: (callback) => {
     ipcRenderer.on('trigger-fetch-pending', (event, uid) => {
@@ -63,6 +68,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       if (typeof callback === 'function') {
         callback(uid, settings);
       }
+    });
+  },
+  onAutomationQueueAction: (callback) => {
+    ipcRenderer.on('automation-queue-action', (_event, uid, messageId, action) => {
+      if (typeof callback === 'function') callback(uid, messageId, action);
+    });
+  },
+  onAutomationCallbackSynced: (callback) => {
+    ipcRenderer.on('automation-callback-synced', (_event, uid, messageId, status) => {
+      if (typeof callback === 'function') callback(uid, messageId, status);
     });
   },
     auth: {
@@ -100,6 +115,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   platform: () => process.platform,
   checkLatestVersion: (channel = 'stable') =>
     ipcRenderer.invoke('check-latest-version', channel),
+  getReleaseHistory: (channel = 'stable') =>
+    ipcRenderer.invoke('get-release-history', channel),
   downloadVersion: (payload = {}) =>
     ipcRenderer.invoke('download-version', payload),
   onVersionDownloadProgress: (callback) => {
@@ -112,7 +129,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Logs API
   logs: {
     get: () => ipcRenderer.invoke('get-logs'),
-    clear: () => ipcRenderer.invoke('clear-logs')
+    clear: () => ipcRenderer.invoke('clear-logs'),
+    exportDiagnostics: () => ipcRenderer.invoke('export-diagnostics')
   },
 
 

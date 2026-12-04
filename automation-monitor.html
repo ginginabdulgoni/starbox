@@ -496,6 +496,29 @@
         background: linear-gradient(90deg, #38bdf8, #0ea5e9);
         color: #0f172a;
       }
+      li.syncing .status { background: #f59e0b; color: #1f2937; }
+      .queue-filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+      .queue-filter button {
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: transparent;
+        color: #cbd5e1;
+        border-radius: 999px;
+        padding: 3px 10px;
+        font-size: 0.75rem;
+        cursor: pointer;
+      }
+      .queue-filter button.is-active { background: #38bdf8; border-color: #38bdf8; color: #0f172a; }
+      .queue-item-actions { display: flex; gap: 6px; }
+      .queue-item-actions button {
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: rgba(15, 23, 42, 0.6);
+        color: #e2e8f0;
+        border-radius: 6px;
+        padding: 2px 8px;
+        font-size: 0.72rem;
+        cursor: pointer;
+      }
+      .queue-item-actions button:disabled { opacity: 0.5; cursor: default; }
 
       .phone {
         font-weight: 600;
@@ -630,6 +653,7 @@
         >
           ⚡ Get
         </button>
+        <button id="checkWhatsAppButton" class="header-action control-btn" type="button" title="Cek status WhatsApp Web">🔍 WA</button>
         <button
           id="guardToggleButton"
           class="header-action control-btn"
@@ -729,6 +753,7 @@
         </div>
         <div class="status-meta">
           <span id="monitorConnectionStatus">Koneksi: -</span>
+          <span id="monitorWhatsappWebStatus">WA Web: Memuat</span>
           <span id="monitorResponseInfo">Respon: -</span>
           <span id="monitorNextFetch">Sinkron ulang: -</span>
         </div>
@@ -772,6 +797,38 @@
               Kosongkan agar proses kirim berjalan terus.
             </div>
           </div>
+          <div class="settings-row">
+            <label class="settings-label" for="dailyMessageLimitInput">Batas pesan per hari</label>
+            <div class="settings-input-group">
+              <input id="dailyMessageLimitInput" type="number" min="1" step="1" placeholder="Kosongkan untuk tanpa batas" inputmode="numeric" />
+              <label class="settings-hint"><input id="warmupEnabledInput" type="checkbox" /> Mode warm-up (maks. 20/hari)</label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <label class="settings-label"><input id="operatingHoursEnabledInput" type="checkbox" /> Batasi jam operasional (WIB)</label>
+            <div class="settings-input-group">
+              <input id="operatingStartInput" type="time" value="08:00" />
+              <input id="operatingEndInput" type="time" value="20:00" />
+            </div>
+          </div>
+          <div class="settings-row">
+            <label class="settings-label" for="defaultCountryCodeInput">Kode negara default</label>
+            <div class="settings-input-group">
+              <input id="defaultCountryCodeInput" type="text" inputmode="numeric" maxlength="4" placeholder="62" />
+            </div>
+            <div class="settings-hint">Dipakai untuk nomor berawalan 0 (mis. 0812… → 62812…). Nomor berawalan + tidak diubah.</div>
+          </div>
+          <div class="settings-row" style="display: none" aria-hidden="true">
+            <label class="settings-label"><input id="autoReplyEnabledInput" type="checkbox" /> Auto Reply lokal (chat pribadi)</label>
+            <div class="settings-input-group">
+              <input id="autoReplyMessageInput" type="text" placeholder="Pesan balasan" />
+              <input id="autoReplyKeywordsInput" type="text" placeholder="Keyword, pisahkan koma (opsional)" />
+              <input id="autoReplyCooldownInput" type="number" min="1" max="1440" placeholder="Jeda menit" />
+              <button type="button" id="addAutoReplyRuleButton">Tambah rule</button>
+            </div>
+            <div id="autoReplyRulesList" class="settings-hint"></div>
+            <div class="settings-hint">Tidak memakai API; grup, status, dan pesan sendiri tidak dibalas.</div>
+          </div>
         </form>
         <pre
           id="monitorResponsePreview"
@@ -785,6 +842,12 @@
         <span>Sedang mengetik di WhatsApp…</span>
       </div>
 
+      <div class="queue-filter" id="queueFilter">
+        <button type="button" data-filter="all" class="is-active">Semua</button>
+        <button type="button" data-filter="pending">Pending</button>
+        <button type="button" data-filter="failed">Gagal</button>
+        <button type="button" data-filter="done">Terkirim</button>
+      </div>
       <ul id="messageList">
         <li class="empty">Belum ada data.</li>
       </ul>
@@ -793,6 +856,23 @@
     <script>
       const typingIndicator = document.getElementById("typingIndicator");
       const list = document.getElementById("messageList");
+      const queueFilter = document.getElementById("queueFilter");
+      let activeQueueFilter = "all";
+      queueFilter?.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-filter]");
+        if (!button) return;
+        activeQueueFilter = button.dataset.filter;
+        queueFilter.querySelectorAll("[data-filter]").forEach((el) => {
+          el.classList.toggle("is-active", el === button);
+        });
+        renderQueue();
+      });
+
+      function matchesQueueFilter(status) {
+        if (activeQueueFilter === "all") return true;
+        if (activeQueueFilter === "pending") return status !== "done" && status !== "failed";
+        return status === activeQueueFilter;
+      }
       const summary = document.getElementById("monitorSummary");
       const monitorTitle = document.getElementById("monitorTitle");
       const deviceLabel = document.getElementById("monitorDevice");
@@ -825,8 +905,10 @@
       const guardToggleButton = document.getElementById("guardToggleButton");
       const resetCountdownButton = document.getElementById("resetCountdownButton");
       const manualFetchButton = document.getElementById("manualFetchButton");
+      const checkWhatsAppButton = document.getElementById("checkWhatsAppButton");
       const automationStatusLabel = document.getElementById("automationStatus");
       const statusIndicator = document.querySelector(".status-indicator");
+      const whatsappWebStatusLabel = document.getElementById("monitorWhatsappWebStatus");
       const settingsForm = document.getElementById("automationSettingsForm");
       const fetchIntervalInput = document.getElementById("fetchIntervalInput");
       const messagesPerMinuteInput = document.getElementById(
@@ -838,6 +920,18 @@
       const messagesPerMinuteHelper = document.getElementById(
         "messagesPerMinuteHelper"
       );
+      const dailyMessageLimitInput = document.getElementById("dailyMessageLimitInput");
+      const warmupEnabledInput = document.getElementById("warmupEnabledInput");
+      const operatingHoursEnabledInput = document.getElementById("operatingHoursEnabledInput");
+      const operatingStartInput = document.getElementById("operatingStartInput");
+      const operatingEndInput = document.getElementById("operatingEndInput");
+      const defaultCountryCodeInput = document.getElementById("defaultCountryCodeInput");
+      const autoReplyEnabledInput = document.getElementById("autoReplyEnabledInput");
+      const autoReplyMessageInput = document.getElementById("autoReplyMessageInput");
+      const autoReplyKeywordsInput = document.getElementById("autoReplyKeywordsInput");
+      const autoReplyCooldownInput = document.getElementById("autoReplyCooldownInput");
+      const autoReplyRulesList = document.getElementById("autoReplyRulesList");
+      const addAutoReplyRuleButton = document.getElementById("addAutoReplyRuleButton");
 
       if (integrationTokenLabel) {
         integrationTokenLabel.title =
@@ -879,6 +973,12 @@
         autoSender: false,
         fetchIntervalMs: FETCH_INTERVAL_MS,
         messagesPerMinute: null,
+        whatsappWebStatus: "Memuat WA Web…",
+        dailyMessageLimit: null,
+        warmupEnabled: false,
+        operatingHoursEnabled: false, operatingStart: "08:00", operatingEnd: "20:00",
+        defaultCountryCode: "62",
+        autoReply: false, autoReplyMessage: "", autoReplyKeywords: "", autoReplyCooldownMinutes: 60, autoReplyRules: [],
         counts: { total: 0, pending: 0, done: 0 },
         connection: { ...defaultConnectionState },
         nextFetchAt: null,
@@ -1076,7 +1176,9 @@
       }
 
       function renderQueue() {
-        const queue = monitorState.queue || [];
+        const queue = (monitorState.queue || []).filter((item) =>
+          matchesQueueFilter((item.status || "pending").toLowerCase())
+        );
         const activeId =
           monitorState.activeId != null ? String(monitorState.activeId) : null;
 
@@ -1120,11 +1222,31 @@
 
           const badge = document.createElement("span");
           badge.className = "status";
-          badge.textContent = status.toUpperCase();
+          badge.textContent = status === "syncing" ? "MENUNGGU SINKRON" : status.toUpperCase();
 
           li.appendChild(phone);
           li.appendChild(message);
           li.appendChild(badge);
+
+          // Pesan gagal bisa dikirim ulang; pesan pending bisa dilewati agar
+          // tidak menahan antrean pelanggan lain.
+          const action = status === "failed" ? "retry" : status === "pending" ? "skip" : null;
+          if (action && monitorState.uid && window.monitorAPI?.queueAction) {
+            const actions = document.createElement("div");
+            actions.className = "queue-item-actions";
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = action === "retry" ? "↻ Kirim ulang" : "⏭ Lewati";
+            button.title = action === "retry"
+              ? "Masukkan lagi ke antrean kirim"
+              : "Tandai gagal dan lanjut ke pesan berikutnya";
+            button.addEventListener("click", () => {
+              button.disabled = true;
+              window.monitorAPI.queueAction(monitorState.uid, item.id, action);
+            });
+            actions.appendChild(button);
+            li.appendChild(actions);
+          }
 
           list.appendChild(li);
           list.classList.remove("is-hidden");
@@ -1165,6 +1287,12 @@
         syncSettingsForm();
       }
 
+      // Form diisi ulang di setiap update monitor; jangan timpa isian yang
+      // sedang diubah pengguna sebelum tombol simpan ditekan.
+      let settingsFormDirty = false;
+      settingsForm?.addEventListener("input", () => { settingsFormDirty = true; });
+      settingsForm?.addEventListener("change", () => { settingsFormDirty = true; });
+
       function syncSettingsForm() {
         const enabled = Boolean(monitorState.uid) && monitorState.autoSender !== false;
         if (settingsForm) {
@@ -1175,6 +1303,7 @@
               el.disabled = !enabled;
             });
         }
+        if (settingsFormDirty) return;
         const intervalSeconds = Math.max(
           1,
           Math.round(getActiveFetchInterval() / 1000)
@@ -1194,9 +1323,35 @@
             ? `Batas ${rate} pesan per menit.`
             : "Kosongkan agar proses kirim berjalan terus.";
         }
+        if (dailyMessageLimitInput) dailyMessageLimitInput.value = monitorState.dailyMessageLimit || "";
+        if (warmupEnabledInput) warmupEnabledInput.checked = !!monitorState.warmupEnabled;
+        if (operatingHoursEnabledInput) operatingHoursEnabledInput.checked = !!monitorState.operatingHoursEnabled;
+        if (operatingStartInput) operatingStartInput.value = monitorState.operatingStart || "08:00";
+        if (operatingEndInput) operatingEndInput.value = monitorState.operatingEnd || "20:00";
+        if (defaultCountryCodeInput) defaultCountryCodeInput.value = monitorState.defaultCountryCode || "62";
+        if (autoReplyEnabledInput) autoReplyEnabledInput.checked = !!monitorState.autoReply;
+        if (autoReplyMessageInput) autoReplyMessageInput.value = monitorState.autoReplyMessage || "";
+        if (autoReplyKeywordsInput) autoReplyKeywordsInput.value = monitorState.autoReplyKeywords || "";
+        if (autoReplyCooldownInput) autoReplyCooldownInput.value = monitorState.autoReplyCooldownMinutes || 60;
+        renderAutoReplyRules();
       }
 
+      function renderAutoReplyRules() {
+        if (!autoReplyRulesList) return;
+        autoReplyRulesList.innerHTML = (monitorState.autoReplyRules || []).map((rule, index) => `<div>• <strong>${String(rule.keywords || "semua pesan")}</strong> → ${String(rule.message || "") } <button type="button" data-rule-delete="${index}">Hapus</button></div>`).join("") || "Belum ada rule tambahan.";
+        autoReplyRulesList.querySelectorAll("[data-rule-delete]").forEach((button) => button.onclick = () => { monitorState.autoReplyRules.splice(Number(button.dataset.ruleDelete), 1); renderAutoReplyRules(); });
+      }
+      addAutoReplyRuleButton?.addEventListener("click", () => {
+        const message = (autoReplyMessageInput?.value || "").trim();
+        if (!message) return alert("Isi pesan balasan terlebih dahulu.");
+        monitorState.autoReplyRules.push({ message, keywords: (autoReplyKeywordsInput?.value || "").trim(), enabled: true });
+        autoReplyMessageInput.value = ""; autoReplyKeywordsInput.value = ""; renderAutoReplyRules();
+      });
+
       function updateMeta() {
+        if (whatsappWebStatusLabel) {
+          whatsappWebStatusLabel.textContent = `WA Web: ${monitorState.whatsappWebStatus || "Memuat WA Web…"}`;
+        }
         const queue = monitorState.queue || [];
         const counts = monitorState.counts || {};
 
@@ -1216,10 +1371,14 @@
           ? pendingProvided
           : derivedPending;
         const done = Number.isFinite(doneProvided) ? doneProvided : derivedDone;
+        const failedProvided = Number(counts.failed);
+        const failed = Number.isFinite(failedProvided)
+          ? failedProvided
+          : queue.filter((item) => item.status === "failed").length;
 
         summary.textContent =
           total > 0
-            ? `Total ${total} • Pending ${pending} • Selesai ${done}`
+            ? `Total ${total} • Pending ${pending} • Selesai ${done}${failed ? ` • Gagal ${failed}` : ""}`
             : monitorState.error
             ? "Tidak dapat memuat data. Lihat rincian di bawah."
             : "Belum ada pesan.";
@@ -1418,6 +1577,10 @@
         if ("autoSenderEnabled" in payload) {
           monitorState.autoSender = !!payload.autoSenderEnabled;
         }
+        ["autoReply", "autoReplyMessage", "autoReplyKeywords", "autoReplyCooldownMinutes"].forEach((key) => {
+          if (key in payload) monitorState[key] = payload[key];
+        });
+        if ("autoReplyRules" in payload) monitorState.autoReplyRules = Array.isArray(payload.autoReplyRules) ? payload.autoReplyRules : [];
 
         if ("fetchIntervalMs" in payload) {
           monitorState.fetchIntervalMs = sanitizeMonitorIntervalMs(
@@ -1430,6 +1593,15 @@
             payload.messagesPerMinute
           );
         }
+        if ("whatsappWebStatus" in payload) {
+          monitorState.whatsappWebStatus = payload.whatsappWebStatus || "Memuat WA Web…";
+        }
+        if ("dailyMessageLimit" in payload) monitorState.dailyMessageLimit = sanitizeMonitorRate(payload.dailyMessageLimit);
+        if ("warmupEnabled" in payload) monitorState.warmupEnabled = !!payload.warmupEnabled;
+        if ("operatingHoursEnabled" in payload) monitorState.operatingHoursEnabled = !!payload.operatingHoursEnabled;
+        if ("operatingStart" in payload) monitorState.operatingStart = payload.operatingStart || "08:00";
+        if ("operatingEnd" in payload) monitorState.operatingEnd = payload.operatingEnd || "20:00";
+        if ("defaultCountryCode" in payload) monitorState.defaultCountryCode = payload.defaultCountryCode || "62";
 
         if ("nextFetchAt" in payload) {
           if (payload.nextFetchAt) {
@@ -1467,6 +1639,7 @@
               ? pendingProvided
               : derivedPending,
             done: Number.isFinite(doneProvided) ? doneProvided : derivedDone,
+            failed: Number(payload.counts.failed) || 0,
           };
         } else {
           const queue = monitorState.queue || [];
@@ -1671,6 +1844,26 @@
         });
       }
 
+      if (checkWhatsAppButton) {
+        checkWhatsAppButton.addEventListener("click", async () => {
+          if (!monitorState.uid || !window.monitorAPI?.checkWhatsAppConnection) return;
+          checkWhatsAppButton.disabled = true;
+          monitorState.whatsappWebStatus = "Memeriksa…";
+          updateMeta();
+          try {
+            const state = await window.monitorAPI.checkWhatsAppConnection(monitorState.uid);
+            monitorState.whatsappWebStatus = state?.connected
+              ? `Connected (${state.source || "UI"})`
+              : (state?.reason || "Menunggu WhatsApp Web siap.");
+          } catch (err) {
+            monitorState.whatsappWebStatus = `Pemeriksaan gagal: ${err?.message || err}`;
+          } finally {
+            updateMeta();
+            checkWhatsAppButton.disabled = false;
+          }
+        });
+      }
+
       if (settingsForm) {
         settingsForm.addEventListener("submit", (event) => {
           event.preventDefault();
@@ -1700,13 +1893,37 @@
 
           monitorState.fetchIntervalMs = nextIntervalMs;
           monitorState.messagesPerMinute = sanitizedRate;
+          const dailyLimit = dailyMessageLimitInput ? sanitizeMonitorRate(Number(dailyMessageLimitInput.value)) : null;
+          const warmupEnabled = !!warmupEnabledInput?.checked;
+          monitorState.dailyMessageLimit = dailyLimit;
+          monitorState.warmupEnabled = warmupEnabled;
+          const operatingHoursEnabled = !!operatingHoursEnabledInput?.checked;
+          const operatingStart = operatingStartInput?.value || "08:00";
+          const operatingEnd = operatingEndInput?.value || "20:00";
+          monitorState.operatingHoursEnabled = operatingHoursEnabled;
+          monitorState.operatingStart = operatingStart;
+          monitorState.operatingEnd = operatingEnd;
+          const defaultCountryCode = (defaultCountryCodeInput?.value || "").replace(/\D/g, "") || "62";
+          monitorState.defaultCountryCode = defaultCountryCode;
+          const autoReply = !!autoReplyEnabledInput?.checked;
+          const autoReplyMessage = (autoReplyMessageInput?.value || "").trim();
+          if (autoReply && !autoReplyMessage && !(monitorState.autoReplyRules || []).length) { alert("Tambahkan minimal satu rule atau isi pesan Auto Reply."); return; }
 
           window.monitorAPI.updateAutomationSettings(monitorState.uid, {
             fetchIntervalMs: nextIntervalMs,
             messagesPerMinute: sanitizedRate,
+            dailyMessageLimit: dailyLimit,
+            warmupEnabled,
+            operatingHoursEnabled, operatingStart, operatingEnd,
+            defaultCountryCode,
+            autoReply, autoReplyMessage,
+            autoReplyKeywords: (autoReplyKeywordsInput?.value || "").trim(),
+            autoReplyCooldownMinutes: Math.max(1, Math.min(1440, Number(autoReplyCooldownInput?.value) || 60)),
+            autoReplyRules: monitorState.autoReplyRules,
           });
           setNextFetchCountdown(nextIntervalMs);
           updateCountdownLabel();
+          settingsFormDirty = false;
           syncSettingsForm();
         });
       }
