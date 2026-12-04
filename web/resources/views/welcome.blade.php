@@ -166,6 +166,44 @@
       border: 1px solid rgba(13, 110, 253, 0.08);
       pointer-events: none;
     }
+    .community-stats { border-radius: 1.5rem; }
+    .community-stat {
+      height: 100%;
+      background: linear-gradient(135deg, rgba(13, 110, 253, 0.08), rgba(111, 66, 193, 0.1));
+      border: 1px solid rgba(13, 110, 253, 0.15);
+      border-radius: 1rem;
+      padding: 1.1rem 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+    .community-stat__value { font-size: 1.75rem; font-weight: 800; color: #0d6efd; line-height: 1.1; }
+    .community-stat__label { font-size: 0.85rem; color: #6c757d; }
+    .community-live-dot {
+      display: inline-block;
+      width: 0.6rem;
+      height: 0.6rem;
+      margin-right: 0.4rem;
+      vertical-align: middle;
+      border-radius: 50%;
+      background: #22c55e;
+      box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6);
+      animation: community-pulse 1.8s infinite;
+    }
+    @keyframes community-pulse {
+      0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6); }
+      70% { box-shadow: 0 0 0 10px rgba(34, 197, 94, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+    }
+    @media (prefers-reduced-motion: reduce) { .community-live-dot { animation: none; } }
+    .community-map {
+      height: 420px;
+      border-radius: 1rem;
+      overflow: hidden;
+      border: 1px solid rgba(13, 110, 253, 0.15);
+      z-index: 0;
+    }
+    @media (max-width: 576px) { .community-map { height: 320px; } }
     .stat-pill--primary {
       top: -25px;
       left: -70px;
@@ -456,10 +494,12 @@
                 </ul>
               </div>
             </div>
-            <div class="stat-pill stat-pill--primary">
-              <span class="fw-bold h5 mb-0">320+ Device</span>
-              <small class="text-muted">Aktif setiap hari</small>
-            </div>
+            @if (($communityStats['totals']['installations'] ?? 0) > 0)
+              <a href="#komunitas-starbox" class="stat-pill stat-pill--primary text-decoration-none">
+                <span class="fw-bold h5 mb-0">{{ number_format($communityStats['totals']['installations'], 0, ',', '.') }} Instalasi</span>
+                <small class="text-muted">{{ number_format($communityStats['totals']['active_30d'] ?? 0, 0, ',', '.') }} aktif 30 hari terakhir</small>
+              </a>
+            @endif
             <!-- <div class="stat-pill stat-pill--secondary">
               <span class="fw-bold h5 mb-0">15+ Integrasi</span>
               <small class="text-muted">API & Automation</small>
@@ -565,6 +605,78 @@ sudo dnf install fuse-libs</code></pre>
               </ul>
             </div>
           @endif
+        </div>
+      </section>
+    @endif
+
+    <!-- KOMUNITAS: statistik & peta sebaran (App\Support\CommunityStats) -->
+    @php
+      $communityTotals = $communityStats['totals'] ?? [];
+      $communityClusters = $communityStats['clusters'] ?? [];
+      $formatCount = fn ($value) => number_format((int) $value, 0, ',', '.');
+    @endphp
+    @if (($communityTotals['installations'] ?? 0) > 0)
+      <section id="komunitas-starbox" class="community-stats card border-0 shadow-sm mb-5" aria-labelledby="community-stats-title">
+        <div class="card-body p-4 p-lg-5">
+          <div class="text-center mb-4">
+            <span class="badge rounded-pill text-bg-primary mb-2">Komunitas StarBox</span>
+            <h2 id="community-stats-title" class="h3 fw-bold mb-2">Dipakai di berbagai kota, terus bertambah setiap hari</h2>
+            <p class="text-muted mb-0">Pelaku bisnis online, ISP, dan tim marketing mengelola akun mereka dengan StarBox. Saatnya Anda bergabung.</p>
+          </div>
+
+          <div class="row g-3 mb-4 text-center">
+            <div class="col-6 col-lg">
+              <div class="community-stat">
+                <span class="community-stat__value">{{ $formatCount($communityTotals['installations']) }}</span>
+                <span class="community-stat__label">Total instalasi</span>
+              </div>
+            </div>
+            @if (($communityTotals['active_30d'] ?? 0) > 0)
+              <div class="col-6 col-lg">
+                <div class="community-stat">
+                  <span class="community-stat__value">{{ $formatCount($communityTotals['active_30d']) }}</span>
+                  <span class="community-stat__label">Aktif 30 hari terakhir</span>
+                </div>
+              </div>
+            @endif
+            @if (($communityTotals['online_24h'] ?? 0) > 0)
+              <div class="col-6 col-lg">
+                <div class="community-stat">
+                  <span class="community-stat__value"><span class="community-live-dot" aria-hidden="true"></span>{{ $formatCount($communityTotals['online_24h']) }}</span>
+                  <span class="community-stat__label">Online 24 jam terakhir</span>
+                </div>
+              </div>
+            @endif
+            @if (($communityTotals['managed_devices'] ?? 0) > 0)
+              <div class="col-6 col-lg">
+                <div class="community-stat">
+                  <span class="community-stat__value">{{ $formatCount($communityTotals['managed_devices']) }}</span>
+                  <span class="community-stat__label">Akun &amp; device dikelola</span>
+                </div>
+              </div>
+            @endif
+            @if (($communityTotals['regions'] ?? 0) > 0)
+              <div class="col-6 col-lg">
+                <div class="community-stat">
+                  <span class="community-stat__value">{{ $formatCount($communityTotals['regions']) }}</span>
+                  <span class="community-stat__label">Titik wilayah di peta</span>
+                </div>
+              </div>
+            @endif
+          </div>
+
+          @if (! empty($communityClusters))
+            <div id="communityMap" class="community-map mb-2" role="img" aria-label="Peta sebaran pengguna StarBox"></div>
+            <p class="text-muted small text-center mb-4">
+              Lokasi hanya dari pengguna yang mengizinkan dan dibulatkan ±{{ $communityStats['grid_km'] ?? 28 }} km;
+              tidak ada alamat atau identitas yang ditampilkan.
+            </p>
+          @endif
+
+          <div class="d-flex flex-wrap gap-2 justify-content-center">
+            <a href="{{ $release ? '#download-aplikasi' : route('releases.archive') }}" class="btn btn-primary btn-lg">Download StarBox Gratis</a>
+            <a href="#gabung-komunitas" class="btn btn-outline-primary btn-lg">Gabung Komunitas</a>
+          </div>
         </div>
       </section>
     @endif
@@ -675,7 +787,7 @@ sudo dnf install fuse-libs</code></pre>
     @endif
 
     <!-- COMMUNITY -->
-    <section class="community-card text-center py-5">
+    <section id="gabung-komunitas" class="community-card text-center py-5">
       <h2 class="h4 fw-semibold mb-3">Bergabung dengan Komunitas Pengguna StarBox</h2>
       <p class="text-muted mb-4">
         Nikmati kontrol penuh atas device dan emulator Anda.  
@@ -801,6 +913,40 @@ sudo dnf install fuse-libs</code></pre>
       </div>
     </div>
   </footer>
+
+  @if (! empty($communityClusters))
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+    <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+      (function () {
+        const el = document.getElementById('communityMap');
+        if (!el || typeof L === 'undefined') return;
+        const clusters = @json($communityClusters);
+        const map = L.map(el, { scrollWheelZoom: false, worldCopyJump: true });
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 10,
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+        }).addTo(map);
+        const maxCount = Math.max(...clusters.map((c) => c.count), 1);
+        const bounds = [];
+        clusters.forEach((c) => {
+          const radius = 6 + 18 * Math.sqrt(c.count / maxCount);
+          L.circleMarker([c.lat, c.lng], {
+            radius,
+            color: c.online > 0 ? '#16a34a' : '#0d6efd',
+            fillColor: c.online > 0 ? '#22c55e' : '#3b82f6',
+            fillOpacity: 0.55,
+            weight: 1.5,
+          })
+            .bindPopup(`<strong>${c.count} pengguna StarBox</strong><br>${c.online} online 24 jam terakhir`)
+            .addTo(map);
+          bounds.push([c.lat, c.lng]);
+        });
+        if (bounds.length === 1) map.setView(bounds[0], 8);
+        else map.fitBounds(bounds, { padding: [30, 30], maxZoom: 8 });
+      })();
+    </script>
+  @endif
 
   <script
     src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"
