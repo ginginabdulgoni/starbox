@@ -30,23 +30,29 @@ class AppVersionController extends Controller
         }
 
         return response()->json([
-            'data' => [
-                'version' => $release->version,
-                'channel' => $release->channel,
-                'changelog' => $release->changelog,
-                'metadata' => $release->metadata,
-                'downloads' => [
-                    'mac' => $this->buildDownloadPayload($release->mac_path, $release->mac_checksum),
-                    'linux' => $this->buildDownloadPayload($release->linux_path, $release->linux_checksum),
-                    'windows' => $this->buildDownloadPayload($release->windows_path, $release->windows_checksum),
-                ],
-                'published_at' => $release->created_at,
-                'updated_at' => $release->updated_at,
-            ],
+            'data' => self::releasePayload($release),
         ]);
     }
 
-    private function buildDownloadPayload(?string $path, ?string $checksum): ?array
+    /** Payload satu rilis; dipakai juga oleh riwayat rilis (AppReleaseHistoryController). */
+    public static function releasePayload(AppRelease $release): array
+    {
+        return [
+            'version' => $release->version,
+            'channel' => $release->channel,
+            'changelog' => $release->changelog,
+            'metadata' => $release->metadata,
+            'downloads' => [
+                'mac' => self::buildDownloadPayload($release->mac_path, $release->mac_checksum),
+                'linux' => self::buildDownloadPayload($release->linux_path, $release->linux_checksum),
+                'windows' => self::buildDownloadPayload($release->windows_path, $release->windows_checksum),
+            ],
+            'published_at' => $release->created_at,
+            'updated_at' => $release->updated_at,
+        ];
+    }
+
+    private static function buildDownloadPayload(?string $path, ?string $checksum): ?array
     {
         if (! $path) {
             return null;

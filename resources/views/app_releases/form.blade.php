@@ -25,8 +25,13 @@
 
 <div class="mb-3 mt-3">
     <label class="form-label">Changelog</label>
-    <textarea class="form-control @error('changelog') is-invalid @enderror" name="changelog" rows="4">{{ old('changelog', $release->changelog ?? '') }}</textarea>
+    <textarea class="form-control @error('changelog') is-invalid @enderror" name="changelog" rows="10"
+              placeholder="Auto Sender WhatsApp&#10;- Nomor yang tidak terdaftar langsung ditandai Gagal&#10;- Tombol Kirim ulang dan Lewati di monitor&#10;&#10;Lainnya&#10;- Halaman Changelog baru">{{ old('changelog', $release->changelog ?? '') }}</textarea>
     @error('changelog')<div class="invalid-feedback">{{ $message }}</div>@enderror
+    <small class="text-muted">
+        Tampil di halaman Changelog aplikasi, dialog "Apa yang baru" setelah pengguna update, serta arsip rilis.
+        Baris berawalan <code>-</code>, <code>*</code> atau <code>•</code> menjadi poin; baris lain menjadi judul kelompok. HTML tidak diproses.
+    </small>
 </div>
 
 <div class="mb-3">

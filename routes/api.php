@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\AppReleaseHistoryController;
 use App\Http\Controllers\Api\AppVersionController;
 use App\Http\Controllers\Api\CommunityMapController;
 use App\Http\Controllers\Api\DeviceReportController;
@@ -25,6 +26,7 @@ Route::get('community/map-points', [CommunityMapController::class, 'index']);
 Route::get('services', [ServiceController::class, 'index']);
 Route::get('packages', [PackageController::class, 'index']);
 Route::get('version', AppVersionController::class);
+Route::get('releases', AppReleaseHistoryController::class);
 Route::middleware('jwt.auth')->get('package', [PackageController::class, 'show']);
 
 // Remox cloud sync (requires jwt auth from Electron app)

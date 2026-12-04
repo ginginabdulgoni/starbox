@@ -57,7 +57,9 @@
                                 @if ($release->changelog)
                                     <details class="mb-3">
                                         <summary class="text-muted small mb-2">Catatan rilis</summary>
-                                        <pre class="bg-light rounded p-3 small mb-0">{{ $release->changelog }}</pre>
+                                        <div class="bg-light rounded p-3">
+                                            @include('partials.release-changelog', ['release' => $release])
+                                        </div>
                                     </details>
                                 @endif
 

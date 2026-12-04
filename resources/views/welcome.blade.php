@@ -536,7 +536,9 @@ sudo dnf install fuse-libs</code></pre>
           @if ($release->changelog)
             <div class="mt-4">
               <p class="text-uppercase text-muted small mb-1">Catatan perubahan</p>
-              <pre class="bg-light rounded p-3 small">{{ $release->changelog }}</pre>
+              <div class="bg-light rounded p-3">
+                @include('partials.release-changelog', ['release' => $release])
+              </div>
             </div>
           @endif
 
