@@ -20,6 +20,8 @@
 /public/build
 /public/hot
 /public/storage
+/public/.user.ini
+/public/.well-known
 /storage/*.key
 /storage/pail
 /vendor

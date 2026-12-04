@@ -12,9 +12,10 @@ This repo also holds the backend (monorepo):
 - Root: the Electron app (StarBox).
 - `web/`: the Laravel backend behind `DEFAULT_API_BASE_URL` (starbox.weagate.com / `http://starbox.test`): auth, packages, app releases (`/api/version`, `/api/releases`), community map, Remox/MikroTik sync. It was merged from `ginginabdulgoni/starbox-web` with `git subtree`, history intact.
 - `web/` is excluded from the installer (`!web/**/*` in `build.files`); keep it that way.
-- Production still deploys from `starbox-web`: `.github/workflows/web-mirror.yml` pushes `git subtree split --prefix=web` to its `main` on every push to `main` that touches `web/` (secret `WEB_MIRROR_TOKEN`). Do not commit to `starbox-web` directly; the mirror push is fast-forward only.
-- Backend setup/tests: `cd web && composer install && cp .env.example .env && php artisan key:generate && php artisan test`.
-- Ship API and app changes that depend on each other in the same commit/PR; keep old app versions working (new endpoints, additive fields).
+- Production (aaPanel server, site `/www/wwwroot/starbox.weagate.com`) runs straight from this repo: a partial clone with sparse checkout of `/web/` lives in `repo/`, and nginx's root is `repo/web/public`. `storage/` (installer files, ~7 GB) sits in `repo/web/storage`; the old site-root `storage` is a symlink to it. `remote-server/` (PM2 relay) and the panel's `.user.ini` stay at the site root. `ginginabdulgoni/starbox-web` is retired.
+- Deploy: `cd /www/wwwroot/starbox.weagate.com/repo && git pull --ff-only && chown -R www:www web`, then in `web/` as `www`: `php artisan migrate --force` (when there are migrations) and `php artisan view:clear`; PHP is `/www/server/php/84/bin/php`.
+- Work straight on `main` (no PRs). Backend setup/tests: `cd web && composer install && cp .env.example .env && php artisan key:generate && php artisan test`.
+- Ship API and app changes that depend on each other in the same commit; keep old app versions working (new endpoints, additive fields).
 
 ## Development Commands
 
