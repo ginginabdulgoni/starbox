@@ -1283,6 +1283,8 @@ const remoxApi = (() => {
     document.getElementById("rmxRdpFields").style.display = "none";
     document.getElementById("rmxPkToggleBtn").style.display = "";
     document.getElementById("rmxSshFields").style.display = "";
+    document.getElementById("rmxFormAutoOpen").checked = false;
+    rmxUpdateAutoOpenOption();
     rmxSetPasswordVisibility(false);
     rmxUpdateGroupDatalist("");
     document.getElementById("rmxModal").style.display = "flex";
@@ -1308,6 +1310,8 @@ const remoxApi = (() => {
     document.getElementById("rmxRdpFields").style.display = isRdp ? "" : "none";
     document.getElementById("rmxPkToggleBtn").style.display = isSsh ? "" : "none";
     document.getElementById("rmxSshFields").style.display = (isSsh || isRdp) ? "" : "none";
+    document.getElementById("rmxFormAutoOpen").checked = false;
+    rmxUpdateAutoOpenOption();
     rmxSetPasswordVisibility(false);
     rmxUpdateGroupDatalist(c.group || "");
     document.getElementById("rmxModal").style.display = "flex";
@@ -1327,7 +1331,19 @@ const remoxApi = (() => {
     document.getElementById("rmxPkField").style.display = "none";
     document.getElementById("rmxPkToggleBtn").style.display = isSsh ? "" : "none";
     document.getElementById("rmxFormPort").value = isSsh ? 22 : isRdp ? 3389 : 23;
+    rmxUpdateAutoOpenOption();
   };
+
+  function rmxUpdateAutoOpenOption() {
+    const type = document.getElementById("rmxFormType")?.value;
+    const isNewConnection = !document.getElementById("rmxEditId")?.value;
+    const supported = type === "ssh" || type === "telnet";
+    const row = document.getElementById("rmxAutoOpenRow");
+    const input = document.getElementById("rmxFormAutoOpen");
+    if (!row || !input) return;
+    row.style.display = isNewConnection && supported ? "flex" : "none";
+    if (!isNewConnection || !supported) input.checked = false;
+  }
 
   window.rmxTogglePk = function () {
     const f = document.getElementById("rmxPkField");
@@ -1364,6 +1380,9 @@ const remoxApi = (() => {
     const privateKey = document.getElementById("rmxFormPk").value.trim();
     const domain = document.getElementById("rmxFormDomain").value.trim();
     const editId = document.getElementById("rmxEditId").value;
+    const openAfterSave = !editId
+      && (type === "ssh" || type === "telnet")
+      && document.getElementById("rmxFormAutoOpen").checked;
 
     if (!name) { alert("Nama koneksi wajib diisi"); return; }
     if (!host) { alert("Host wajib diisi"); return; }
@@ -1388,6 +1407,7 @@ const remoxApi = (() => {
     rmxCloseModal();
     // Ping the saved/new connection
     rmxPingOne(saved.id);
+    if (openAfterSave) await window.rmxConnectOrFocus(saved.id);
   };
 
   window.rmxDeleteConnection = async function (id) {

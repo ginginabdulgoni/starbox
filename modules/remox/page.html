@@ -719,6 +719,10 @@
                 <textarea id="rmxFormPk" rows="4" placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;..."></textarea>
               </div>
             </div>
+            <label id="rmxAutoOpenRow" style="display:flex;align-items:center;gap:8px;margin-top:4px;font-size:12px;color:#b8c1cc;cursor:pointer;">
+              <input type="checkbox" id="rmxFormAutoOpen" style="width:15px;height:15px;accent-color:#7c6fe0;cursor:pointer;">
+              <span><i class="bi bi-box-arrow-in-up-right" style="margin-right:4px"></i>Buka otomatis setelah disimpan</span>
+            </label>
             <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:20px">
               <button onclick="rmxCloseModal()" class="btn-secondary" data-i18n="remox.form.cancel" style="padding:8px 20px;border-radius:8px">Cancel</button>
               <button onclick="rmxSaveConnection()" class="btn-primary" style="padding:8px 20px;border-radius:8px">
