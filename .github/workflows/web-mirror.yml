@@ -28,9 +28,13 @@ jobs:
   mirror:
     runs-on: ubuntu-latest
     steps:
+      # persist-credentials: false — kalau tidak, checkout menyimpan
+      # GITHUB_TOKEN sebagai extraheader git yang mengalahkan token di URL
+      # push, dan starbox-web terlihat "Repository not found".
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Split web/ history
         run: git subtree split --prefix=web -b web-mirror
