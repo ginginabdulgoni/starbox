@@ -4,6 +4,8 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class AppRelease extends Model
 {
@@ -25,6 +27,53 @@ class AppRelease extends Model
     protected $casts = [
         'metadata' => 'array',
     ];
+
+    /** Kolom path installer per platform (relatif ke disk "public"). */
+    public const FILE_COLUMNS = ['mac_path', 'linux_path', 'windows_path'];
+
+    /** Path relatif disk "public" untuk nilai kolom *_path, atau null bila URL luar/kosong. */
+    public static function publicDiskPath(?string $path): ?string
+    {
+        if (! $path || Str::startsWith($path, ['http://', 'https://'])) {
+            return null;
+        }
+
+        $path = ltrim($path, '/');
+
+        return Str::startsWith($path, 'storage/') ? Str::after($path, 'storage/') : $path;
+    }
+
+    /**
+     * Hapus file installer rilis ini dari disk "public". Path di $keepPaths
+     * (dipakai rilis lain) tidak dihapus. Mengembalikan path yang dihapus.
+     *
+     * @param  array<int, string>  $keepPaths
+     * @return array<int, string>
+     */
+    public function deleteStoredFiles(array $keepPaths = []): array
+    {
+        $deleted = [];
+        foreach (self::FILE_COLUMNS as $column) {
+            $path = self::publicDiskPath($this->$column);
+            if ($path && ! in_array($path, $keepPaths, true) && Storage::disk('public')->exists($path)) {
+                Storage::disk('public')->delete($path);
+                $deleted[] = $path;
+            }
+        }
+
+        return $deleted;
+    }
+
+    public function hasDownloadFiles(): bool
+    {
+        foreach (self::FILE_COLUMNS as $column) {
+            if ($this->$column) {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /**
      * Changelog sebagai blok paragraf/daftar poin, dengan aturan yang sama

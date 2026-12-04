@@ -31,6 +31,9 @@
                                 </div>
                                 <p class="text-muted small mb-3">Dirilis {{ $release->created_at?->format('d M Y') }}</p>
 
+                                @unless ($release->hasDownloadFiles())
+                                    <p class="text-muted small mb-3">File unduhan versi lama sudah dihapus untuk menghemat ruang. Gunakan versi terbaru.</p>
+                                @endunless
                                 <div class="row g-2 mb-3">
                                     @foreach ([
                                         ['label' => ' macOS', 'path' => $release->mac_path],

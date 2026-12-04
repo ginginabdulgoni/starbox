@@ -107,24 +107,15 @@ class AppReleaseController extends Controller
 
     private function deleteFiles(AppRelease $release): void
     {
-        foreach (['mac_path', 'linux_path', 'windows_path'] as $column) {
-            $this->deleteStoredFile($release->$column);
-        }
+        $release->deleteStoredFiles();
     }
 
     private function deleteStoredFile(?string $path): void
     {
-        if (! $path) {
-            return;
+        $path = AppRelease::publicDiskPath($path);
+        if ($path) {
+            Storage::disk('public')->delete($path);
         }
-
-        $path = ltrim($path, '/');
-
-        if (\Illuminate\Support\Str::startsWith($path, 'storage/')) {
-            $path = Str::after($path, 'storage/');
-        }
-
-        Storage::disk('public')->delete($path);
     }
 
     private function parseMetadata(?string $metadata): ?array
