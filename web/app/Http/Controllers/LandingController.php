@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\AppRelease;
 use App\Models\Package;
+use App\Support\CommunityStats;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -155,7 +156,9 @@ class LandingController extends Controller
                 ];
             });
 
-        return view('welcome', compact('packages', 'release', 'downloads', 'serviceSlides'));
+        $communityStats = CommunityStats::get();
+
+        return view('welcome', compact('packages', 'release', 'downloads', 'serviceSlides', 'communityStats'));
     }
 
     public function archive()

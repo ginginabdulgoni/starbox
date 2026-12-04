@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\AppReleaseHistoryController;
 use App\Http\Controllers\Api\AppVersionController;
 use App\Http\Controllers\Api\CommunityMapController;
+use App\Http\Controllers\Api\CommunityStatsController;
 use App\Http\Controllers\Api\DeviceReportController;
 use App\Http\Controllers\Api\JwtAuthController;
 use App\Http\Controllers\Api\PackageController;
@@ -22,6 +23,7 @@ Route::prefix('auth')->group(function () {
 Route::middleware('api')->post('/report/user-agent', DeviceReportController::class);
 
 Route::get('community/map-points', [CommunityMapController::class, 'index']);
+Route::get('community/stats', CommunityStatsController::class);
 
 Route::get('services', [ServiceController::class, 'index']);
 Route::get('packages', [PackageController::class, 'index']);
