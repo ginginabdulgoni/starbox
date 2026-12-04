@@ -66,6 +66,8 @@ class AppReleaseHistoryTest extends TestCase
 
     public function test_public_pages_render_changelog_as_escaped_bullets(): void
     {
+        // Halaman publik memakai @vite; jangan bergantung pada hasil build aset.
+        $this->withoutVite();
         $release = $this->makeRelease('2.1.261204', 'stable', '2026-12-04 10:00:00');
         $release->update(['changelog' => "Auto Sender\n- Tombol <b>Lewati</b>"]);
 
