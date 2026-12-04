@@ -35,6 +35,31 @@ function listModules() {
 }
 
 /** Entri katalog untuk modul (tanpa url/sha256/size). */
+// manifest.changelog: { "<versi>": ["catatan", ...] }. Katalog membawa
+// 10 versi terakhir agar halaman Modul bisa menampilkan "Apa yang baru".
+function normalizeChangelog(changelog) {
+  if (!changelog || typeof changelog !== "object" || Array.isArray(changelog)) return [];
+  const parts = (v) => String(v).split(/[.-]/).map((n) => (Number.isFinite(+n) ? +n : 0));
+  const compare = (a, b) => {
+    const pa = parts(a);
+    const pb = parts(b);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+  };
+  return Object.keys(changelog)
+    .sort((a, b) => compare(b, a))
+    .slice(0, 10)
+    .map((version) => ({
+      version,
+      notes: (Array.isArray(changelog[version]) ? changelog[version] : [changelog[version]])
+        .map((note) => String(note || "").trim())
+        .filter(Boolean),
+    }))
+    .filter((entry) => entry.notes.length);
+}
+
 function catalogEntry(manifest) {
   return {
     id: manifest.id,
@@ -43,6 +68,7 @@ function catalogEntry(manifest) {
     description: manifest.description || "",
     icon: manifest.icon || manifest.sidebar?.icon || "bi-puzzle",
     permissions: manifest.permissions || [],
+    changelog: normalizeChangelog(manifest.changelog),
   };
 }
 
@@ -88,7 +114,7 @@ function writeCatalog(entries, catalogPath = path.join(OUT_DIR, "catalog.json"))
   return catalogPath;
 }
 
-module.exports = { ROOT, OUT_DIR, readManifest, listModules, catalogEntry, sha256File, packModule, writeCatalog };
+module.exports = { ROOT, OUT_DIR, readManifest, listModules, catalogEntry, normalizeChangelog, sha256File, packModule, writeCatalog };
 
 // ── CLI ───────────────────────────────────────────────────────────────────────
 if (require.main === module) {

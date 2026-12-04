@@ -89,6 +89,21 @@ function httpsGet(url, { maxBytes, allowedHosts, onProgress, hops = 0 }) {
   });
 }
 
+// [{ version, notes: [string] }] dari katalog; dibatasi agar katalog yang
+// tidak wajar tidak membebani halaman Modul.
+function sanitizeChangelog(changelog) {
+  if (!Array.isArray(changelog)) return [];
+  return changelog
+    .filter((entry) => entry && typeof entry === "object" && entry.version)
+    .slice(0, 10)
+    .map((entry) => ({
+      version: String(entry.version).slice(0, 40),
+      notes: (Array.isArray(entry.notes) ? entry.notes : [])
+        .slice(0, 20)
+        .map((note) => String(note).slice(0, 300)),
+    }));
+}
+
 class ModuleInstaller {
   /**
    * @param {object} opts
@@ -128,6 +143,7 @@ class ModuleInstaller {
       size: Number(entry.size) || 0,
       permissions: Array.isArray(entry.permissions) ? entry.permissions.map(String) : [],
       icon: typeof entry.icon === "string" ? entry.icon : "bi-puzzle",
+      changelog: sanitizeChangelog(entry.changelog),
     };
   }
 

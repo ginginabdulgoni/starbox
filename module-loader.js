@@ -336,6 +336,7 @@ class ModuleLoader {
       coreServices: r.manifest.coreServices || [],
       optionalModules: r.manifest.optionalModules || [],
       rendererDeps: r.manifest.rendererDeps || [],
+      changelog: r.manifest.changelog || null,
     }));
   }
 
