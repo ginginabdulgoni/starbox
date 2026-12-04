@@ -167,35 +167,6 @@
       pointer-events: none;
     }
     .community-stats { border-radius: 1.5rem; }
-    .community-stat {
-      height: 100%;
-      background: linear-gradient(135deg, rgba(13, 110, 253, 0.08), rgba(111, 66, 193, 0.1));
-      border: 1px solid rgba(13, 110, 253, 0.15);
-      border-radius: 1rem;
-      padding: 1.1rem 0.75rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-    }
-    .community-stat__value { font-size: 1.75rem; font-weight: 800; color: #0d6efd; line-height: 1.1; }
-    .community-stat__label { font-size: 0.85rem; color: #6c757d; }
-    .community-live-dot {
-      display: inline-block;
-      width: 0.6rem;
-      height: 0.6rem;
-      margin-right: 0.4rem;
-      vertical-align: middle;
-      border-radius: 50%;
-      background: #22c55e;
-      box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6);
-      animation: community-pulse 1.8s infinite;
-    }
-    @keyframes community-pulse {
-      0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6); }
-      70% { box-shadow: 0 0 0 10px rgba(34, 197, 94, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
-    }
-    @media (prefers-reduced-motion: reduce) { .community-live-dot { animation: none; } }
     .community-map {
       height: 420px;
       border-radius: 1rem;
@@ -613,7 +584,6 @@ sudo dnf install fuse-libs</code></pre>
     @php
       $communityTotals = $communityStats['totals'] ?? [];
       $communityClusters = $communityStats['clusters'] ?? [];
-      $formatCount = fn ($value) => number_format((int) $value, 0, ',', '.');
     @endphp
     @if (($communityTotals['installations'] ?? 0) > 0)
       <section id="komunitas-starbox" class="community-stats card border-0 shadow-sm mb-5" aria-labelledby="community-stats-title">
@@ -624,49 +594,8 @@ sudo dnf install fuse-libs</code></pre>
             <p class="text-muted mb-0">Pelaku bisnis online, ISP, dan tim marketing mengelola akun mereka dengan StarBox. Saatnya Anda bergabung.</p>
           </div>
 
-          <div class="row g-3 mb-4 text-center">
-            <div class="col-6 col-lg">
-              <div class="community-stat">
-                <span class="community-stat__value">{{ $formatCount($communityTotals['installations']) }}</span>
-                <span class="community-stat__label">Total instalasi</span>
-              </div>
-            </div>
-            @if (($communityTotals['active_30d'] ?? 0) > 0)
-              <div class="col-6 col-lg">
-                <div class="community-stat">
-                  <span class="community-stat__value">{{ $formatCount($communityTotals['active_30d']) }}</span>
-                  <span class="community-stat__label">Aktif 30 hari terakhir</span>
-                </div>
-              </div>
-            @endif
-            @if (($communityTotals['online_24h'] ?? 0) > 0)
-              <div class="col-6 col-lg">
-                <div class="community-stat">
-                  <span class="community-stat__value"><span class="community-live-dot" aria-hidden="true"></span>{{ $formatCount($communityTotals['online_24h']) }}</span>
-                  <span class="community-stat__label">Online 24 jam terakhir</span>
-                </div>
-              </div>
-            @endif
-            @if (($communityTotals['managed_devices'] ?? 0) > 0)
-              <div class="col-6 col-lg">
-                <div class="community-stat">
-                  <span class="community-stat__value">{{ $formatCount($communityTotals['managed_devices']) }}</span>
-                  <span class="community-stat__label">Akun &amp; device dikelola</span>
-                </div>
-              </div>
-            @endif
-            @if (($communityTotals['regions'] ?? 0) > 0)
-              <div class="col-6 col-lg">
-                <div class="community-stat">
-                  <span class="community-stat__value">{{ $formatCount($communityTotals['regions']) }}</span>
-                  <span class="community-stat__label">Titik wilayah di peta</span>
-                </div>
-              </div>
-            @endif
-          </div>
-
           @if (! empty($communityClusters))
-            <div id="communityMap" class="community-map mb-2" role="img" aria-label="Peta sebaran pengguna StarBox"></div>
+            <div id="communityMap" class="community-map mb-2" role="region" aria-label="Peta sebaran pengguna StarBox"></div>
             <p class="text-muted small text-center mb-4">
               Lokasi hanya dari pengguna yang mengizinkan dan dibulatkan ±{{ $communityStats['grid_km'] ?? 28 }} km;
               tidak ada alamat atau identitas yang ditampilkan.
@@ -922,11 +851,29 @@ sudo dnf install fuse-libs</code></pre>
         const el = document.getElementById('communityMap');
         if (!el || typeof L === 'undefined') return;
         const clusters = @json($communityClusters);
-        const map = L.map(el, { scrollWheelZoom: false, worldCopyJump: true });
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          maxZoom: 10,
-          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-        }).addTo(map);
+        // Zoom dibatasi agar grid ±28 km tidak terlihat seperti lokasi persis.
+        const map = L.map(el, { scrollWheelZoom: true, worldCopyJump: true, minZoom: 2, maxZoom: 12 });
+        const baseLayers = {
+          'Standar': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+          }),
+          'Satelit': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+            attribution: 'Tiles &copy; Esri',
+          }),
+          'Terang': L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; OpenStreetMap &copy; <a href="https://carto.com/attributions">CARTO</a>',
+          }),
+          'Gelap': L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; OpenStreetMap &copy; <a href="https://carto.com/attributions">CARTO</a>',
+          }),
+          'Topografi': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+            maxZoom: 12,
+            attribution: '&copy; OpenStreetMap, SRTM &copy; <a href="https://opentopomap.org">OpenTopoMap</a>',
+          }),
+        };
+        baseLayers['Standar'].addTo(map);
+        L.control.layers(baseLayers, null, { position: 'topright' }).addTo(map);
+        L.control.scale({ imperial: false }).addTo(map);
         const maxCount = Math.max(...clusters.map((c) => c.count), 1);
         const bounds = [];
         clusters.forEach((c) => {
