@@ -1,7 +1,7 @@
 {
   "id": "whatsapp-gateway",
   "name": "WhatsApp Gateway",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Hubungkan nomor WhatsApp lewat Baileys (tanpa browser): kirim pesan, auto-reply, jadwal, broadcast campaign dan log pesan.",
   "author": "StarBox",
   "license": "MIT",
@@ -16,6 +16,15 @@
   "style": "style.css",
   "pageAfter": "android-ios",
   "pageLabel": "💬 WhatsApp Gateway",
+  "changelog": {
+    "1.2.0": [
+      "Baileys diperbarui ke 7.0.1: Story/status tidak lagi membuat chat tertunda atau koneksi putus tiap ~50 menit, unduh media dan platform Windows diperbaiki.",
+      "Versi WhatsApp Web diambil langsung dari web.whatsapp.com agar QR tidak ditolak (405); versi bisa dikunci lewat tombol Versi WA.",
+      "Reconnect bertahap (5 detik hingga 10 menit) untuk device yang sudah ter-pair.",
+      "Auto Sender tanpa browser: ambil pesan pending dari billing dan kirim lewat Baileys, nomor dicek terdaftar dulu, mendukung lampiran gambar/PDF.",
+      "Device cadangan (failover) mengirim antrean saat device utama offline lebih dari 2 menit."
+    ]
+  },
   "rendererDeps": [
     "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js",
     "https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"
@@ -53,7 +62,11 @@
       "wa-get-message-logs",
       "wa-clear-logs",
       "wa-open-web",
-      "wa-send-typing"
+      "wa-send-typing",
+      "wa-get-version-info",
+      "wa-set-version-override",
+      "wa-set-auto-sender",
+      "wa-get-auto-sender-status"
     ],
     "events": [
       "wa-qr-code",
