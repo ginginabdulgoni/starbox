@@ -22,6 +22,7 @@ const net = electron.net;
 const dialog = electron.dialog;
 const shell = electron.shell;
 const desktopCapturer = electron.desktopCapturer;
+const Notification = electron.Notification;
 const globalShortcut = electron.globalShortcut;
 const nativeImage = electron.nativeImage;
 const https = require("https");
@@ -324,13 +325,26 @@ const WHATSAPP_MESSAGE_CACHE = new Map();
 const MESSAGE_CACHE_EXPIRY_MS = 10 * 60 * 1000; // 10 menit
 let cachedChromeVersionUpdatedAt = 0;
 let chromeVersionFetchPromise = null;
+
+function formatJakartaLogTimestamp(date = new Date()) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Jakarta",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(date).filter((part) => part.type !== "literal").map((part) => [part.type, part.value])
+  );
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}.${String(date.getMilliseconds()).padStart(3, "0")}+07:00`;
+}
+
 // Initialize logging after app is ready
 function initializeLogging() {
   // KOREKSI: Menggunakan path temp yang cross-platform
   const tempDir = app.getPath("temp");
   fs.appendFileSync(
     path.join(tempDir, "starbox-debug.log"),
-    `[${new Date().toISOString()}] ${process.argv.join(" ")}\n`
+    `[${formatJakartaLogTimestamp()}] ${process.argv.join(" ")}\n`
   );
 
   // Setup paths globally
@@ -343,7 +357,7 @@ function initializeLogging() {
   logStream = fs.createWriteStream(logPath, { flags: "a" });
 
   console.log = (...args) => {
-    const message = `[LOG] ${new Date().toISOString()}: ${args
+    const message = `[LOG] ${formatJakartaLogTimestamp()}: ${args
       .map((a) => (typeof a === "object" ? JSON.stringify(a) : a))
       .join(" ")}\n`;
     const trimmed = message.endsWith("\n") ? message.slice(0, -1) : message;
@@ -363,7 +377,7 @@ function initializeLogging() {
     }
   };
   console.error = (...args) => {
-    const message = `[ERR] ${new Date().toISOString()}: ${args
+    const message = `[ERR] ${formatJakartaLogTimestamp()}: ${args
       .map((a) => (typeof a === "object" ? JSON.stringify(a) : a))
       .join(" ")}\n`;
     const trimmed = message.endsWith("\n") ? message.slice(0, -1) : message;
@@ -1532,6 +1546,27 @@ async function fetchLatestVersionInfo(channel = "stable") {
   return payload;
 }
 
+// Riwayat rilis untuk halaman Changelog (backend: GET /api/releases).
+// Disimpan di store agar halaman tetap terisi saat offline.
+const RELEASE_HISTORY_CACHE_KEY = "releaseHistoryCache";
+
+async function fetchReleaseHistory(channel = "stable", limit = 20) {
+  const normalizedBase = DEFAULT_API_BASE_URL.replace(/\/$/, "");
+  const params = new URLSearchParams({
+    channel: channel || "stable",
+    limit: String(Math.max(1, Math.min(50, Number(limit) || 20))),
+  });
+  const data = await requestJson({
+    url: `${normalizedBase}/api/releases?${params}`,
+    method: "GET",
+  });
+  const releases = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : null;
+  if (!releases) {
+    throw new Error("Respons riwayat rilis tidak valid.");
+  }
+  return releases.filter((item) => item && item.version);
+}
+
 // Parsing argumen
 let runDeviceFlag = false;
 let uid = null;
@@ -2058,6 +2093,15 @@ let moduleInstaller = null;
 const deviceWindows = {}; // Untuk melacak window yang terbuka
 const monitorWindows = {}; // Untuk melacak window monitor automasi
 const monitorCreationPromises = {}; // Untuk mencegah race condition pembukaan monitor dobel/ganda
+const monitorDismissedByUser = new Set(); // UID monitor yang ditutup manual (X); jangan dibuka otomatis lagi
+
+function closeMonitorProgrammatically(uid) {
+  const monitor = monitorWindows[uid];
+  if (monitor && !monitor.isDestroyed()) {
+    monitor.__closingProgrammatically = true;
+    monitor.close();
+  }
+}
 let webHubWindow = null; // Single hub window untuk web devices (Rambox-style tabs)
 const hubDevices = new Map(); // uid -> tabData untuk devices yang berjalan di hub
 const hubWebViews = new Map(); // uid -> BrowserView konten device di Web Hub
@@ -2752,6 +2796,10 @@ function normalizeDeviceRecord(device) {
       modified = true;
     }
   }
+  if (device.autoReply && !AUTO_SENDER_SERVICES.has((device.service || "").toLowerCase())) {
+    device.autoReply = false;
+    modified = true;
+  }
   return modified;
 }
 
@@ -3127,13 +3175,39 @@ function setWindowInputGuardState(win, enabled) {
     .catch(() => {});
 }
 
-function normalizePhoneNumber(phone = "") {
+// Nomor internasional lengkap yang diawali 8 tetapi bukan nomor Indonesia
+// tanpa 0 (8xx). Taiwan 886 9xxxxxxxx, Tiongkok 86 1xxxxxxxxxx,
+// Vietnam 84 xxxxxxxxx, Bangladesh 880 1xxxxxxxxx. Prefiks HP Indonesia
+// 084x/086x/0880 tidak dipakai, jadi pola ini tidak bentrok.
+const FOREIGN_PHONE_PATTERNS_STARTING_WITH_8 = [
+  /^8869\d{8}$/,
+  /^861[3-9]\d{9}$/,
+  /^84[35789]\d{8}$/,
+  /^8801[3-9]\d{8}$/,
+];
+
+// countryCode: kode negara default device (pengaturan Auto Sender), mis. "62".
+function normalizePhoneNumber(phone = "", countryCode = "62") {
   if (!phone) return "";
-  const digits = `${phone}`.replace(/\D/g, "");
-  if (digits.startsWith("0")) {
-    return `62${digits.slice(1)}`;
+  const raw = `${phone}`.trim();
+  const digits = raw.replace(/\D/g, "");
+  const cc = /^[1-9]\d{0,3}$/.test(String(countryCode)) ? String(countryCode) : "62";
+  // "+" atau "00" berarti sudah memakai kode negara; jangan ditambah lagi.
+  if (raw.startsWith("+")) {
+    return digits;
   }
-  if (digits.startsWith("62")) {
+  if (digits.startsWith("00")) {
+    return digits.slice(2);
+  }
+  if (digits.startsWith("0")) {
+    return `${cc}${digits.slice(1)}`;
+  }
+  if (cc !== "62") {
+    return digits;
+  }
+  // Aturan khusus Indonesia: nomor lokal tanpa 0 (8xx) diberi 62, kecuali
+  // nomor internasional lengkap yang juga diawali 8.
+  if (FOREIGN_PHONE_PATTERNS_STARTING_WITH_8.some((pattern) => pattern.test(digits))) {
     return digits;
   }
   if (digits.startsWith("8")) {
@@ -3347,6 +3421,9 @@ async function ensureMonitorWindow(uid, parentWindow) {
       monitor.__isAdjusting = false;
 
       monitor.setMenuBarVisibility(false);
+      monitor.on("close", () => {
+        if (!monitor.__closingProgrammatically) monitorDismissedByUser.add(uid);
+      });
       monitor.on("closed", () => {
         delete monitorWindows[uid];
         delete monitorCreationPromises[uid];
@@ -3487,9 +3564,8 @@ async function sendAutomationMonitorPayload(
 
   const total = sanitizedQueue.length;
   const done = sanitizedQueue.filter((item) => item.status === "done").length;
-  const pending = sanitizedQueue.filter(
-    (item) => item.status !== "done"
-  ).length;
+  const failed = sanitizedQueue.filter((item) => item.status === "failed").length;
+  const pending = total - done - failed;
 
   const normalizedCounts =
     payload.counts && typeof payload.counts === "object"
@@ -3497,8 +3573,9 @@ async function sendAutomationMonitorPayload(
           total: Number(payload.counts.total ?? total) || total,
           pending: Number(payload.counts.pending ?? pending) || pending,
           done: Number(payload.counts.done ?? done) || done,
+          failed: Number(payload.counts.failed ?? failed) || failed,
         }
-      : { total, pending, done };
+      : { total, pending, done, failed };
 
   const remaining = { ...payload };
   delete remaining.queue;
@@ -3587,6 +3664,412 @@ async function sendAutomationMonitorPayload(
   });
 }
 
+async function getWhatsAppWebConnection(win) {
+  if (!win || win.isDestroyed()) {
+    return { connected: false, reason: "Jendela WhatsApp tidak tersedia." };
+  }
+  try {
+    return await win.webContents.executeJavaScript(`(async () => {
+      // WPPConnect membaca state koneksi internal WhatsApp; gunakan ini lebih
+      // dulu daripada selector UI yang dapat berubah antarversi WA Web.
+      try {
+        if (window.WPP?.conn) {
+          const registered = typeof WPP.conn.isRegistered === 'function'
+            ? await WPP.conn.isRegistered()
+            : true;
+          const state = typeof WPP.conn.getState === 'function'
+            ? await WPP.conn.getState()
+            : '';
+          if (registered === true && /^(CONNECTED|OPEN)$/i.test(String(state))) {
+            return { connected: true, reason: '', source: 'wpp' };
+          }
+          if (registered === false) {
+            return { connected: false, reason: 'WhatsApp belum login; scan QR terlebih dahulu.', source: 'wpp' };
+          }
+        }
+      } catch (_) {}
+      const pane = document.querySelector('#pane-side');
+      const chatList = document.querySelector(
+        '[data-testid="chat-list"], [data-testid="chat-list-search"], [data-testid="chat-list-search-container"], #pane-side [role="grid"], #pane-side [role="list"]'
+      );
+      const chatSearch = document.querySelector(
+        'input[placeholder*="Search" i], input[placeholder*="Cari" i], [aria-label*="Search" i], [aria-label*="Cari" i]'
+      );
+      const chatRows = document.querySelectorAll(
+        '[data-testid="cell-frame-container"], [role="listitem"], [role="row"]'
+      ).length;
+      const pageText = String(document.body?.innerText || "");
+      // Fallback untuk UI WA versi baru yang menaruh search box di shadow/
+      // virtual DOM sehingga selector biasa tidak dapat menemukannya.
+      const visibleChatWorkspace =
+        /Cari atau mulai obrolan baru|Search or start new chat|Diarsipkan|Archived/i.test(pageText) &&
+        /WhatsApp/i.test(pageText);
+      // #pane-side hanya dibuat setelah sesi utama WA Web terautentikasi.
+      // Jangan mendeteksi QR berdasarkan canvas/data-ref karena UI WA modern
+      // juga memakai elemen itu saat sudah login.
+      if (
+        (pane && pane.offsetParent !== null) ||
+        (chatList && chatList.offsetParent !== null) ||
+        (chatSearch && chatSearch.offsetParent !== null && chatRows > 0) ||
+        visibleChatWorkspace
+      ) {
+        return { connected: true, reason: "", source: "ui" };
+      }
+      const qrVisible = Boolean(document.querySelector('[data-testid="qrcode"], [data-ref] canvas'));
+      if (qrVisible) {
+        return { connected: false, reason: "WhatsApp belum login; scan QR terlebih dahulu.", source: "ui" };
+      }
+      return { connected: false, reason: "Menunggu WhatsApp Web siap.", source: "ui" };
+    })()`);
+  } catch (err) {
+    return { connected: false, reason: err?.message || "Status WhatsApp tidak dapat diperiksa." };
+  }
+}
+
+async function waitForWhatsAppWebConnection(win, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  let state = { connected: false, reason: "Menunggu WhatsApp Web siap." };
+  while (Date.now() < deadline) {
+    state = await getWhatsAppWebConnection(win);
+    if (state.connected) return state;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return state;
+}
+
+// Pin the in-page client instead of resolving it from npm at runtime. The
+// fallback lets an existing WA session keep working if a WhatsApp Web change
+// makes the newest client incompatible.
+const WPP_CONNECT_BUNDLES = Object.freeze([
+  {
+    version: "4.8.2",
+    file: "wppconnect-wa.js",
+  },
+  {
+    version: "4.6.1-alpha.0",
+    file: "wppconnect-wa.v4.6.1-alpha.0.js",
+  },
+]);
+let wppConnectSources = null;
+
+function loadWppConnectSources() {
+  if (wppConnectSources) return wppConnectSources;
+  wppConnectSources = WPP_CONNECT_BUNDLES.flatMap((bundle) => {
+    try {
+      return [{
+        ...bundle,
+        source: fs.readFileSync(getAssetPath(path.join("wpp", bundle.file)), "utf8"),
+      }];
+    } catch (err) {
+      console.warn(`⚠️ Bundle WPPConnect ${bundle.version} tidak dapat dimuat:`, err?.message || err);
+      return [];
+    }
+  });
+  return wppConnectSources;
+}
+
+async function ensureWppConnectInjected(win) {
+  const alreadyAvailable = await win.webContents.executeJavaScript(
+    "Boolean(window.WPP?.chat?.sendTextMessage)",
+    true
+  );
+  if (alreadyAvailable) return { ok: true, source: "existing" };
+
+  const bundles = loadWppConnectSources();
+  if (!bundles.length) return { ok: false, reason: "Bundle WPPConnect tidak tersedia" };
+
+  const failures = [];
+  for (const bundle of bundles) {
+    try {
+      await win.webContents.executeJavaScript(bundle.source, true);
+      const ready = await win.webContents.executeJavaScript(
+        "Boolean(window.WPP?.chat?.sendTextMessage)",
+        true
+      );
+      if (ready) {
+        win.__wppConnectInjected = bundle.version;
+        if (bundle !== bundles[0]) {
+          console.warn(`⚠️ WPPConnect fallback ${bundle.version} digunakan setelah bundle utama gagal.`);
+        }
+        return { ok: true, source: bundle.version };
+      }
+      failures.push(`${bundle.version}: API WPP tidak tersedia setelah inject`);
+    } catch (err) {
+      failures.push(`${bundle.version}: ${err?.message || String(err)}`);
+    }
+  }
+  return { ok: false, reason: failures.join(" | ") };
+}
+
+async function configureWhatsAppAutoReply(win, config) {
+  const hasRules = Array.isArray(config?.autoReplyRules) && config.autoReplyRules.some(
+    (rule) => rule?.enabled !== false && String(rule?.message || "").trim()
+  );
+  if (!config?.autoReply || (!hasRules && !String(config.autoReplyMessage || "").trim())) return;
+  console.log(`🤖 Auto Reply: memasang ${hasRules ? config.autoReplyRules.length : 1} rule.`);
+  const injected = await ensureWppConnectInjected(win);
+  if (!injected.ok) return;
+  const rules = Array.isArray(config.autoReplyRules) && config.autoReplyRules.length
+    ? config.autoReplyRules.filter((rule) => rule?.enabled !== false && String(rule?.message || "").trim())
+    : [{ message: String(config.autoReplyMessage).trim(), keywords: String(config.autoReplyKeywords || "").split(",").map((v) => v.trim()).filter(Boolean) }];
+  const settings = {
+    rules: rules.map((rule) => ({ message: String(rule.message).trim(), keywords: (Array.isArray(rule.keywords) ? rule.keywords : String(rule.keywords || "").split(",")).map((v) => String(v).trim().toLowerCase()).filter(Boolean) })),
+    cooldownMs: Math.max(60, Number(config.autoReplyCooldownMinutes) || 60) * 60000,
+  };
+  await win.webContents.executeJavaScript(`(() => {
+    const settings = ${JSON.stringify(settings)};
+    const state = window.__starboxAutoReply || { lastReply: new Map() };
+    state.settings = settings;
+    if (state.installed) return true;
+    state.installed = true;
+    window.__starboxAutoReply = state;
+    WPP.on('chat.new_message', async (msg) => {
+      try {
+        const active = window.__starboxAutoReply;
+        const s = active?.settings;
+        if (!s?.rules?.length || msg?.isSentByMe || msg?.isStatusV3) return;
+        // MsgKey.remote adalah JID percakapan yang sebenarnya. from dapat
+        // berupa sender LID dan membuat sendTextMessage tidak pernah selesai.
+        const rawChat = msg?.id?.remote || msg?.chatId || msg?.from || msg?.to;
+        const chatId = String(rawChat?._serialized || rawChat?.id || rawChat || '');
+        if (!chatId || /@g\\.us$/i.test(chatId) || /@broadcast$/i.test(chatId)) return;
+        const text = String(msg?.body || msg?.caption || '').trim();
+        const rule = s.rules.find((item) => !item.keywords.length || item.keywords.some((word) => text.toLowerCase().includes(word)));
+        if (!text || !rule) return;
+        console.warn('[StarBox Auto Reply] rule cocok; chat=' + chatId + '; menyiapkan balasan.');
+        const last = active.lastReply.get(chatId) || 0;
+        if (Date.now() - last < s.cooldownMs) return;
+        active.lastReply.set(chatId, Date.now());
+        // Presence composing pada WA Web terkadang tidak resolve walaupun
+        // indikator sudah tampil. Jangan jadikan ia syarat sebelum kirim.
+        Promise.resolve(WPP.chat.markIsComposing(chatId)).catch(() => {});
+        try {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(3000, Math.max(800, rule.message.length * 30))));
+          let sendChatId = chatId;
+          if (/@lid$/i.test(chatId) && typeof WPP.contact?.getPnLidEntry === 'function') {
+            const entry = await Promise.race([
+              WPP.contact.getPnLidEntry(chatId),
+              new Promise((resolve) => setTimeout(() => resolve(null), 3000)),
+            ]);
+            const findPhoneWid = (value) => {
+              if (typeof value === 'string') return /@c\\.us$/i.test(value) ? value : '';
+              if (!value || typeof value !== 'object') return '';
+              return Object.values(value).map(findPhoneWid).find(Boolean) || '';
+            };
+            sendChatId = findPhoneWid(entry) || chatId;
+            console.warn('[StarBox Auto Reply] target kirim=' + sendChatId);
+          }
+          // createChat:true adalah jalur yang sama dengan Auto Sender utama;
+          // ini juga menangani chat yang baru atau sudah bermigrasi ke LID.
+          // WhatsApp Web kadang tidak pernah menyelesaikan waitForAck pada
+          // pesan otomatis meski request kirim sudah diterima. Jangan biarkan
+          // Auto Reply menggantung pada status mengetik.
+          const chat = await WPP.chat.get(sendChatId);
+          const sent = typeof WPP.whatsapp?.sendTextMsgToChat === 'function' && chat
+            ? await WPP.whatsapp.sendTextMsgToChat(chat, rule.message, {})
+            : await WPP.chat.sendTextMessage(sendChatId, rule.message, { createChat: true, waitForAck: false });
+          if (sent === false) throw new Error('WhatsApp menolak pengiriman Auto Reply');
+          console.warn('[StarBox Auto Reply] pesan berhasil dikirim.', { chatId });
+        } finally { Promise.resolve(WPP.chat.markIsPaused(chatId)).catch(() => {}); }
+      } catch (error) { console.error('[StarBox Auto Reply] gagal mengirim:', error?.message || String(error), { chatId, text }); }
+    });
+    return true;
+  })()`, true);
+}
+
+function normalizeAutomationHttpUrl(value = "") {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("//")) return `https:${raw}`;
+  return /^[a-z][a-z\d+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+}
+
+function notifyAutomation(title, body) {
+  if (Notification?.isSupported?.()) new Notification({ title, body }).show();
+}
+
+const AUTOMATION_CALLBACK_RETRY_KEY = "automationCallbackRetries";
+// Percobaan kirim per pesan (uid:id) untuk kegagalan sementara di WA Web.
+const AUTOMATION_MAX_SEND_ATTEMPTS = 3;
+const automationSendAttempts = new Map();
+function queueAutomationCallbackRetry(endpoint, payload) {
+  if (!store || !endpoint || !payload?.id) return;
+  const current = store.get(AUTOMATION_CALLBACK_RETRY_KEY, []);
+  const items = Array.isArray(current) ? current : [];
+  const exists = items.some((item) => item.endpoint === endpoint && String(item.payload?.id) === String(payload.id));
+  if (!exists) {
+    items.push({ endpoint, payload, attempts: 0, nextAt: Date.now() + 15000 });
+    store.set(AUTOMATION_CALLBACK_RETRY_KEY, items.slice(-100));
+  }
+}
+
+async function retryAutomationCallbacks() {
+  if (!store) return;
+  const items = store.get(AUTOMATION_CALLBACK_RETRY_KEY, []);
+  if (!Array.isArray(items) || !items.length) return;
+  const retained = [];
+  for (const item of items) {
+    if (!item?.endpoint || !item?.payload || Number(item.nextAt || 0) > Date.now()) { retained.push(item); continue; }
+    try {
+      const response = await net.fetch(normalizeAutomationHttpUrl(item.endpoint), {
+        method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(item.payload),
+      });
+      const body = await response.text();
+      const data = body ? JSON.parse(body) : null;
+      if (!response.ok || data?.success !== true) throw new Error(data?.message || `HTTP ${response.status}`);
+      BrowserWindow.getAllWindows().forEach((win) => {
+        if (!win.isDestroyed()) {
+          win.webContents.send("automation-callback-synced", item.payload.uid, item.payload.id, item.payload.status);
+        }
+      });
+    } catch (_) {
+      const attempts = Number(item.attempts || 0) + 1;
+      if (attempts < 8) retained.push({ ...item, attempts, nextAt: Date.now() + Math.min(300000, 15000 * 2 ** attempts) });
+      else notifyAutomation("Starbox: callback gagal", `Status pesan ${item.payload.id} tidak tersinkron setelah 8 percobaan.`);
+    }
+  }
+  store.set(AUTOMATION_CALLBACK_RETRY_KEY, retained);
+}
+setInterval(() => retryAutomationCallbacks().catch(() => {}), 15000);
+
+const WPP_SEND_TIMEOUT_MS = 90000;
+const AUTOMATION_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
+
+// Unduh lampiran pesan (media_url) di main process lalu kirim ke halaman WA
+// sebagai data URL; halaman WA tidak bisa mengambil URL luar karena CSP.
+async function downloadAutomationMedia(item) {
+  const url = String(item?.media_url || item?.file_url || "").trim();
+  if (!/^https?:\/\//i.test(url)) return null;
+  const response = await net.fetch(url);
+  if (!response.ok) throw new Error(`Lampiran gagal diunduh (HTTP ${response.status})`);
+  const declaredSize = Number(response.headers.get("content-length") || 0);
+  if (declaredSize > AUTOMATION_MEDIA_MAX_BYTES) throw new Error("Lampiran melebihi 10 MB");
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length > AUTOMATION_MEDIA_MAX_BYTES) throw new Error("Lampiran melebihi 10 MB");
+  const mimetype =
+    item.mimetype ||
+    String(response.headers.get("content-type") || "").split(";")[0].trim() ||
+    "application/octet-stream";
+  let fileName = item.file_name || "";
+  if (!fileName) {
+    try {
+      fileName = decodeURIComponent(path.basename(new URL(url).pathname)) || "lampiran";
+    } catch (_) {
+      fileName = "lampiran";
+    }
+  }
+  const type =
+    item.media_type === "document" || item.media_type === "image"
+      ? item.media_type
+      : mimetype.startsWith("image/")
+      ? "image"
+      : "document";
+  return {
+    dataUrl: `data:${mimetype};base64,${buffer.toString("base64")}`,
+    type,
+    fileName,
+  };
+}
+
+async function sendWhatsAppTextInPage(win, phone, message, media = null) {
+  try {
+    const injection = await ensureWppConnectInjected(win);
+    if (!injection.ok) return { ok: false, reason: injection.reason };
+
+    const sendPromise = win.webContents.executeJavaScript(
+      `(async () => {
+        if (!window.WPP || typeof WPP.chat?.sendTextMessage !== 'function') {
+          return { ok: false, reason: 'WPPConnect belum siap' };
+        }
+        // Fungsi WPP sudah ada begitu bundle disuntik, tetapi modul internal
+        // WA Web baru terhubung setelah loader "full ready".
+        const fullReadyDeadline = Date.now() + 20000;
+        while (!(WPP.isFullReady || WPP.webpack?.isFullReady) && Date.now() < fullReadyDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        if (!(WPP.isFullReady || WPP.webpack?.isFullReady)) {
+          return { ok: false, reason: 'WPPConnect belum full ready' };
+        }
+        const state = typeof WPP.conn?.getState === 'function'
+          ? await WPP.conn.getState()
+          : '';
+        if (state && !/connected|open/i.test(String(state))) {
+          return { ok: false, reason: 'WhatsApp tidak connected (' + state + ')' };
+        }
+        const number = ${JSON.stringify(String(phone || "").replace(/\D/g, ""))};
+        if (!/^[0-9]{8,15}$/.test(number)) return { ok: false, permanent: true, reason: 'Nomor tujuan tidak valid' };
+        let chatId = number + '@c.us';
+        // Nomor yang tidak terdaftar di WhatsApp tidak akan pernah terkirim;
+        // tandai permanen agar antrean pelanggan lain tidak tertahan.
+        if (typeof WPP.contact?.queryExists === 'function') {
+          let exists;
+          try {
+            exists = await Promise.race([
+              WPP.contact.queryExists(chatId),
+              new Promise((resolve) => setTimeout(() => resolve(undefined), 10000)),
+            ]);
+          } catch (_) { exists = undefined; }
+          if (exists === null) return { ok: false, permanent: true, reason: 'Nomor tidak terdaftar di WhatsApp' };
+          if (exists?.wid?._serialized) chatId = exists.wid._serialized;
+        }
+        // Tampilkan status mengetik sebentar sebelum mengirim, dengan durasi
+        // proporsional terhadap panjang pesan agar ritmenya tidak instan.
+        const typingMs = Math.min(4500, Math.max(900, ${JSON.stringify(String(message || "").length)} * 32 + 650));
+        // markIsComposing/markIsPaused kadang tidak pernah resolve; jangan
+        // di-await agar pengiriman device ini tidak macet selamanya.
+        const composing = () => {
+          try { Promise.resolve(WPP.chat.markIsComposing(chatId)).catch(() => {}); } catch (_) {}
+        };
+        // Presence composing dari WA dapat kedaluwarsa cepat. Kirim ulang
+        // heartbeat selama jeda agar indikator sempat terlihat oleh penerima.
+        composing();
+        const composingTimer = setInterval(composing, 900);
+        let result;
+        try {
+          await new Promise((resolve) => setTimeout(resolve, typingMs));
+          const media = ${media ? JSON.stringify(media) : "null"};
+          result = media
+            ? await WPP.chat.sendFileMessage(chatId, media.dataUrl, {
+                type: media.type,
+                filename: media.fileName,
+                caption: ${JSON.stringify(String(message || ""))} || undefined,
+                createChat: true,
+              })
+            : await WPP.chat.sendTextMessage(
+                chatId,
+                ${JSON.stringify(String(message || ""))},
+                { createChat: true }
+              );
+        } catch (err) {
+          return { ok: false, permanent: true, reason: 'Gagal kirim: ' + (err?.message || String(err)) };
+        } finally {
+          clearInterval(composingTimer);
+          try { Promise.resolve(WPP.chat.markIsPaused(chatId)).catch(() => {}); } catch (_) {}
+        }
+        return { ok: result !== false, result: result || null };
+      })()`,
+      true
+    );
+    // Batas waktu keseluruhan: halaman yang macet tidak boleh menahan antrean.
+    // Ditandai permanen karena pesan mungkin sudah terkirim (hindari dobel).
+    let timeoutId;
+    const timeout = new Promise((resolve) => {
+      timeoutId = setTimeout(() => resolve({
+        ok: false,
+        permanent: true,
+        reason: `Timeout ${WPP_SEND_TIMEOUT_MS / 1000} detik saat mengirim`,
+      }), WPP_SEND_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([sendPromise, timeout]);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  } catch (err) {
+    return { ok: false, reason: err?.message || String(err) };
+  }
+}
+
 async function sendWhatsappMessages(uid, queue = [], options = {}) {
   const config = getDeviceConfig(uid) || {};
   const isAndroidWhatsappAutomation =
@@ -3602,6 +4085,12 @@ async function sendWhatsappMessages(uid, queue = [], options = {}) {
   const win = await ensureDeviceWindow(uid, service, {
     autoShow: shouldFocusWindow,
   });
+  // Dengan beberapa device WA, hanya satu jendela yang aktif/terlihat.
+  // Chromium men-throttle timer jendela latar sehingga proses mengetik dan
+  // kirim di device lain macet; matikan throttling untuk jendela auto sender.
+  try {
+    win.webContents.setBackgroundThrottling(false);
+  } catch (_) {}
 
   const updateStatusUrl = resolveAutomationCallbackUrl(
     options.pendingUrl || config.pendingUrl || "",
@@ -3611,7 +4100,7 @@ async function sendWhatsappMessages(uid, queue = [], options = {}) {
   const normalizedQueue = queue
     .map((item) => ({
       ...item,
-      phone: normalizePhoneNumber(item.phone),
+      phone: normalizePhoneNumber(item.phone, options.defaultCountryCode),
       priority: normalizeAutomationPriority(item.priority),
     }))
     .filter((item) => item.phone && item.message);
@@ -3626,6 +4115,21 @@ async function sendWhatsappMessages(uid, queue = [], options = {}) {
     }
     win.show();
     win.focus();
+  }
+
+  // Jangan pernah membuka link /send atau mengambil tindakan kirim sebelum
+  // sesi WA Web yang tersimpan dipastikan sudah login dan siap menerima aksi.
+  const waConnection = await waitForWhatsAppWebConnection(win);
+  if (!waConnection.connected) {
+    const reason = waConnection.reason || "WhatsApp belum terhubung.";
+    console.warn(`⚠️ Pengiriman ditunda untuk ${uid}: ${reason}`);
+    // Tetap pending: renderer menganggap "failed" selesai, padahal pesan
+    // belum dicoba sama sekali karena sesi WA belum siap.
+    return queue.map((item) => ({
+      ...item,
+      status: "pending",
+      error: `whatsapp-not-connected: ${reason}`,
+    }));
   }
 
   const userAgent = win.webContents.getUserAgent();
@@ -3691,6 +4195,41 @@ async function sendWhatsappMessages(uid, queue = [], options = {}) {
       let sendReason = null;
 
       try {
+        // Jalur utama: API in-page WPPConnect. Tidak ada loadURL, sehingga
+        // sesi WhatsApp Web tetap hidup saat memproses banyak antrean.
+        let media = null;
+        let mediaError = null;
+        try {
+          media = await downloadAutomationMedia(item);
+        } catch (err) {
+          mediaError = err?.message || String(err);
+        }
+        const inPageResult = mediaError
+          ? { ok: false, permanent: true, reason: mediaError }
+          : await sendWhatsAppTextInPage(win, item.phone, spunMessage, media);
+        if (inPageResult?.ok) {
+          success = true;
+          console.log(`✅ Pesan ${item.id || item.phone} dikirim in-page tanpa reload.`);
+        } else if (inPageResult?.permanent) {
+          sendReason = inPageResult.reason || "send-failed";
+        } else {
+          // Jangan kembali ke /send: navigasi itu mereload WA Web untuk setiap
+          // pesan. Biarkan antrean tetap pending dan coba lagi saat WPP siap,
+          // tetapi batasi percobaannya agar satu nomor tidak menahan antrean.
+          const attemptKey = `${uid}:${item.id ?? item.phone}`;
+          const attempts = (automationSendAttempts.get(attemptKey) || 0) + 1;
+          automationSendAttempts.set(attemptKey, attempts);
+          if (attempts >= AUTOMATION_MAX_SEND_ATTEMPTS) {
+            sendReason = `Gagal setelah ${attempts} percobaan: ${inPageResult?.reason || "unknown"}`;
+          } else {
+            sendReason = `wpp-not-ready: ${inPageResult?.reason || "unknown"}`;
+          }
+          console.warn(`⚠️ Pengiriman ditunda tanpa reload: ${sendReason}`);
+        }
+        if (inPageResult?.ok || !sendReason.startsWith("wpp-not-ready:")) {
+          automationSendAttempts.delete(`${uid}:${item.id ?? item.phone}`);
+        }
+        if (false) { // Jalur URL lama dipertahankan sebagai referensi, sengaja nonaktif.
         console.log(`🤖 Mengirim pesan ke ${item.phone} untuk UID ${uid} (Spintax: ${spunMessage.slice(0, 30)}...)`);
         await win.loadURL(targetUrl, { userAgent });
         await new Promise((res) => setTimeout(res, 1500));
@@ -3836,26 +4375,98 @@ async function sendWhatsappMessages(uid, queue = [], options = {}) {
           true
         );
 
-        if (sendResult?.needNativeEnter && !win.isDestroyed()) {
+        // Klik DOM WhatsApp kadang tidak diproses sebagai aksi pengguna dan
+        // menyisakan teks sebagai draf. Jika demikian, kirim Enter native ke
+        // composer yang sudah difokuskan agar WhatsApp benar-benar mengeksekusi
+        // pengiriman.
+        let composerStillHasText = false;
+        if (sendResult?.ok && !win.isDestroyed()) {
           try {
+            composerStillHasText = await win.webContents.executeJavaScript(
+              `(() => {
+                const composer = document.querySelector('#main footer div[contenteditable="true"]') ||
+                  document.querySelector('footer div[contenteditable="true"]');
+                if (composer && typeof composer.focus === 'function') composer.focus();
+                return Boolean(String(composer?.innerText || composer?.textContent || composer?.value || '')
+                  .replace(/\\u200b/g, '').trim());
+              })()`
+            );
+          } catch (_) {}
+        }
+
+        if ((sendResult?.needNativeEnter || composerStillHasText) && !win.isDestroyed()) {
+          try {
+            if (win.isMinimized()) win.restore();
+            win.show();
+            win.focus();
+            win.webContents.focus();
             win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Return" });
             await new Promise((r) => setTimeout(r, 60));
             win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Return" });
-            await new Promise((r) => setTimeout(r, 1000));
+            await new Promise((r) => setTimeout(r, 1200));
           } catch (e) {
             console.warn("Native enter event gagal:", e?.message);
           }
         }
 
-        success = !!sendResult?.ok;
+        // Menekan tombol belum berarti WhatsApp menerima pesan. Sebelum
+        // mengubah antrean menjadi done, pastikan composer benar-benar kosong.
+        const sendConfirmed = sendResult?.ok && !win.isDestroyed()
+          ? await win.webContents.executeJavaScript(
+              `(() => {
+                const composer = document.querySelector('#main footer div[contenteditable="true"]') ||
+                  document.querySelector('footer div[contenteditable="true"]');
+                const composerText = String(composer?.innerText || composer?.textContent || composer?.value || '')
+                  .replace(/\\u200b/g, '')
+                  .trim();
+                return !composerText;
+              })()`
+            )
+          : false;
+        success = !!sendConfirmed;
         sendReason = sendResult?.reason || null;
 
+        if (!success && !sendReason) {
+          sendReason = "send-not-confirmed";
+        }
+        }
+
+        // Status done hanya sah bila endpoint billing juga mengakuinya.
+        // net.fetch memakai network stack Electron, sehingga callback tidak
+        // tunduk pada DNS/CORS renderer.
+        if (success && updateStatusUrl) {
+          const messageId = item.id ?? item.phone;
+          try {
+            const callbackResponse = await net.fetch(normalizeAutomationHttpUrl(updateStatusUrl), {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Accept: "application/json" },
+              body: JSON.stringify({ status: "done", id: messageId, uid }),
+            });
+            const callbackBody = await callbackResponse.text();
+            let callbackPayload = null;
+            try {
+              callbackPayload = callbackBody ? JSON.parse(callbackBody) : null;
+            } catch (_) {}
+            if (!callbackResponse.ok || callbackPayload?.success !== true) {
+              throw new Error(
+                callbackPayload?.message ||
+                  `HTTP ${callbackResponse.status} ${callbackResponse.statusText}`
+              );
+            }
+          } catch (err) {
+            queueAutomationCallbackRetry(updateStatusUrl, { status: "done", id: messageId, uid });
+            success = false;
+            sendReason = `status-sync-pending: ${err?.message || err}`;
+            console.error("⚠️ Pesan WA terkirim tetapi status website belum tersinkron:", {
+              endpoint: updateStatusUrl,
+              id: messageId,
+              error: err?.message || err,
+            });
+          }
+        }
+
         if (success) {
-          console.log(
-            `✅ Pesan ${item.id || item.message.slice(0, 20)} terkirim via ${
-              sendResult?.via || "enter"
-            }.`
-          );
+          console.log(`✅ Pesan ${item.id || item.message.slice(0, 20)} terkirim via WPPConnect.`);
           await new Promise((res) => setTimeout(res, 1200));
           results.push({ ...item, status: "done" });
           if (entryIndex !== -1) queueState[entryIndex].status = "done";
@@ -3865,12 +4476,12 @@ async function sendWhatsappMessages(uid, queue = [], options = {}) {
               sendReason ? ` (${sendReason})` : ""
             }`
           );
-          results.push({
-            ...item,
-            status: "failed",
-            error: sendReason || "send-failed",
-          });
-          if (entryIndex !== -1) queueState[entryIndex].status = "failed";
+          const reasonText = String(sendReason || "");
+          const keepPending = reasonText.startsWith("wpp-not-ready:");
+          const waitingSync = reasonText.startsWith("status-sync-pending:");
+          const nextStatus = waitingSync ? "syncing" : keepPending ? "pending" : "failed";
+          results.push({ ...item, status: nextStatus, error: sendReason || "send-failed" });
+          if (entryIndex !== -1) queueState[entryIndex].status = nextStatus;
         }
       } catch (err) {
         console.error(`❌ Error saat mengirim pesan ke ${item.phone}:`, err);
@@ -3878,21 +4489,40 @@ async function sendWhatsappMessages(uid, queue = [], options = {}) {
         if (entryIndex !== -1) queueState[entryIndex].status = "failed";
       }
 
-      if (updateStatusUrl) {
+      // Kegagalan lokal tetap dilaporkan ke billing. Untuk status done callback
+      // sudah diverifikasi di atas sebelum monitor boleh menampilkan done.
+      if (updateStatusUrl && !success && !String(sendReason || "").startsWith("status-sync-pending:") && !String(sendReason || "").startsWith("wpp-not-ready:")) {
         const messageId = item.id ?? item.phone;
         if (messageId) {
+          const failedPayload = {
+            status: "failed",
+            id: messageId,
+            uid,
+            error: sendReason || undefined,
+          };
           try {
-            await fetch(updateStatusUrl, {
+            const callbackResponse = await net.fetch(normalizeAutomationHttpUrl(updateStatusUrl), {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                status: success ? "done" : "failed",
-                id: messageId,
-                uid,
-                error: sendReason || undefined,
-              }),
+              headers: { "Content-Type": "application/json", Accept: "application/json" },
+              body: JSON.stringify(failedPayload),
             });
+            // Server (mywifi/mywifi-tenant) membalas HTTP 200 dengan
+            // success:false bila status tidak tersimpan; sama seperti callback done.
+            const callbackBody = await callbackResponse.text();
+            let callbackPayload = null;
+            try {
+              callbackPayload = callbackBody ? JSON.parse(callbackBody) : null;
+            } catch (_) {}
+            if (!callbackResponse.ok || callbackPayload?.success !== true) {
+              throw new Error(
+                callbackPayload?.message ||
+                  `HTTP ${callbackResponse.status} ${callbackResponse.statusText}`
+              );
+            }
           } catch (err) {
+            // Tanpa status failed di server, pesan akan terus muncul lagi
+            // sebagai pending; antrekan ulang seperti callback done.
+            queueAutomationCallbackRetry(updateStatusUrl, failedPayload);
             console.error("⚠️ Gagal memperbarui status pesan:", {
               endpoint: updateStatusUrl,
               id: messageId,
@@ -3911,13 +4541,8 @@ async function sendWhatsappMessages(uid, queue = [], options = {}) {
     pushMonitorUpdate(null, false);
   }
 
-  try {
-    await win.loadURL(initialUrl || services.wa.url, { userAgent });
-    await waitForLoad(win, 15000);
-  } catch (err) {
-    console.warn("⚠️ Gagal mengembalikan jendela ke URL awal:", err);
-  }
-
+  // Jangan navigasi ulang setelah batch selesai. WPPConnect mengirim langsung
+  // pada sesi yang aktif; membuka URL awal di sini justru memicu reload WA Web.
   return results;
 }
 
@@ -4822,6 +5447,8 @@ function getUAForMode(mode) {
 
 function createDeviceWindow(uid, service, options = {}) {
   const { autoShow = true, autoStart = false } = options;
+  // Device dijalankan ulang: monitor boleh muncul otomatis lagi.
+  monitorDismissedByUser.delete(uid);
   const serviceKey = (service || "").toLowerCase();
   const selected = services[serviceKey] || services.other;
 
@@ -5045,6 +5672,8 @@ function createDeviceWindow(uid, service, options = {}) {
       nodeIntegration: false,
       preload: path.join(app.getAppPath(), "preload.cjs"),
       partition: `persist:${uid}`,
+      // Auto sender harus tetap jalan walau jendelanya tidak di depan.
+      backgroundThrottling: !autoSenderEnabled,
     },
   });
 
@@ -5063,6 +5692,13 @@ function createDeviceWindow(uid, service, options = {}) {
   win.webContents.on("page-title-updated", (e) => {
     e.preventDefault(); // 🔒 cegah perubahan title
     win.setTitle(withBrandTitle(deviceName)); // 🔄 pastikan title tetap sesuai device
+  });
+  // Error dari script WA-JS berjalan di renderer WhatsApp Web; teruskan hanya
+  // log Auto Reply ke log utama agar diagnosis tidak tenggelam oleh log situs.
+  win.webContents.on("console-message", (_event, _level, message) => {
+    if (String(message || "").includes("[StarBox Auto Reply]")) {
+      console.error(String(message));
+    }
   });
   win.once("ready-to-show", () => {
     enforceWindowSize();
@@ -5166,7 +5802,7 @@ function createDeviceWindow(uid, service, options = {}) {
     const monitor = monitorWindows[uid];
     if (monitor && !monitor.isDestroyed()) {
       try {
-        monitor.close();
+        closeMonitorProgrammatically(uid);
       } catch (err) {
         console.warn(`⚠️ Gagal menutup monitor untuk UID ${uid}:`, err.message);
       }
@@ -5205,6 +5841,59 @@ function createMainWindow() {
 
 ipcMain.on("save-config", (event, config) => {
   store.set("config", config);
+});
+
+// Pending URL umumnya berada di domain billing yang berbeda dengan renderer
+// StarBox (file://). Jalankan request melalui Chromium network stack di main
+// process agar CORS renderer tidak mengubah respons valid menjadi "Failed to
+// fetch". Hanya POST JSON ke URL http(s) yang diizinkan.
+ipcMain.handle("automation-post-json", async (_event, endpoint, payload = {}) => {
+  let target;
+  const rawEndpoint = String(endpoint || "").trim();
+  // Konfigurasi lama mengizinkan domain tanpa skema. Browser renderer dulu
+  // mencoba memuatnya relatif terhadap file://; normalisasikan sebagai HTTPS
+  // agar konfigurasi tersebut tetap bekerja saat memakai IPC ini.
+  const normalizedEndpoint = rawEndpoint.startsWith("//")
+    ? `https:${rawEndpoint}`
+    : /^[a-z][a-z\d+.-]*:\/\//i.test(rawEndpoint)
+    ? rawEndpoint
+    : `https://${rawEndpoint}`;
+  try {
+    target = new URL(normalizedEndpoint);
+  } catch {
+    throw new Error("Pending URL tidak valid.");
+  }
+  if (!/^https?:$/.test(target.protocol)) {
+    throw new Error("Pending URL harus menggunakan HTTP atau HTTPS.");
+  }
+
+  let response;
+  try {
+    response = await net.fetch(target.toString(), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload && typeof payload === "object" ? payload : {}),
+    });
+  } catch (err) {
+    throw new Error(err?.message || "Gagal terhubung ke server automation.");
+  }
+
+  const body = await response.text();
+  let data = null;
+  if (body) {
+    try {
+      data = JSON.parse(body);
+    } catch {
+      throw new Error("Server automation mengembalikan respons bukan JSON.");
+    }
+  }
+
+  return {
+    ok: response.ok,
+    status: response.status,
+    statusText: response.statusText,
+    data,
+  };
 });
 
 ipcMain.on("load-config", (event) => {
@@ -5520,6 +6209,31 @@ ipcMain.handle("get-country-codes", async () => {
 
 ipcMain.handle("is-dev-build", () => IS_DEV_BUILD);
 
+ipcMain.handle("get-release-history", async (_event, channel = "stable") => {
+  try {
+    const releases = await fetchReleaseHistory(channel);
+    const fetchedAt = new Date().toISOString();
+    store?.set(RELEASE_HISTORY_CACHE_KEY, { channel, releases, fetchedAt });
+    return { success: true, releases, currentVersion: APP_VERSION, cached: false, fetchedAt };
+  } catch (err) {
+    const cached = store?.get(RELEASE_HISTORY_CACHE_KEY);
+    if (Array.isArray(cached?.releases) && cached.channel === channel) {
+      return {
+        success: true,
+        releases: cached.releases,
+        currentVersion: APP_VERSION,
+        cached: true,
+        fetchedAt: cached.fetchedAt || null,
+      };
+    }
+    return {
+      success: false,
+      currentVersion: APP_VERSION,
+      message: err?.message || "Gagal memuat riwayat rilis.",
+    };
+  }
+});
+
 ipcMain.handle("check-latest-version", async (_event, channel = "stable") => {
   try {
     const info = await fetchLatestVersionInfo(channel);
@@ -5711,6 +6425,10 @@ ipcMain.handle("add-device", (event, payload = {}) => {
     pendingUrl,
     customUrl,
     useChromeNative,
+    autoReply,
+    autoReplyMessage,
+    autoReplyKeywords,
+    autoReplyCooldownMinutes,
   } = payload;
 
   const dbDir = path.dirname(DB_PATH);
@@ -5812,6 +6530,10 @@ ipcMain.handle("add-device", (event, payload = {}) => {
     callbackUrl: enableAutoSender
       ? sanitizePendingUrl(payload.callbackUrl || "")
       : "",
+    autoReply: serviceKey === "wa" && !normalizedUseChromeNative && !!autoReply,
+    autoReplyMessage: serviceKey === "wa" ? String(autoReplyMessage || "").trim() : "",
+    autoReplyKeywords: serviceKey === "wa" ? String(autoReplyKeywords || "").trim() : "",
+    autoReplyCooldownMinutes: Math.max(1, Math.min(1440, Number(autoReplyCooldownMinutes) || 60)),
   };
   if (serviceKey === "android") {
     newDevice.avdName = android.generateAvdName(newDevice.uid, newDevice.name);
@@ -5960,6 +6682,10 @@ ipcMain.handle("edit-device", (event, payload = {}) => {
       device.autoRun = !!payload.autoRun;
       device.mode = payload.mode || device.mode || "desktop";
       device.autoSender = allowAuto && !!payload.autoSender;
+      device.autoReply = serviceKey === "wa" && !payload.useChromeNative && !!payload.autoReply;
+      device.autoReplyMessage = serviceKey === "wa" ? String(payload.autoReplyMessage || "").trim() : "";
+      device.autoReplyKeywords = serviceKey === "wa" ? String(payload.autoReplyKeywords || "").trim() : "";
+      device.autoReplyCooldownMinutes = Math.max(1, Math.min(1440, Number(payload.autoReplyCooldownMinutes) || 60));
       device.pendingUrl = device.autoSender
         ? (payload.pendingUrl || "").trim()
         : "";
@@ -6685,10 +7411,14 @@ ipcMain.handle("show-save-dialog-recording", async (event, defaultName) => {
   return result;
 });
 
-ipcMain.on("ensure-monitor-window", async (event, uid) => {
+ipcMain.on("ensure-monitor-window", async (event, uid, options = {}) => {
   if (!uid) return;
   const config = getDeviceConfig(uid) || {};
   if (!config.autoSender) return;
+  // Pembukaan otomatis (render ulang kartu, siklus kirim) tidak boleh
+  // memunculkan lagi monitor yang sudah ditutup pengguna lewat tombol X.
+  if (options?.userInitiated) monitorDismissedByUser.delete(uid);
+  else if (monitorDismissedByUser.has(uid)) return;
   const parentWindow = deviceWindows[uid];
   if (!parentWindow || parentWindow.isDestroyed()) return;
   try {
@@ -6700,10 +7430,7 @@ ipcMain.on("ensure-monitor-window", async (event, uid) => {
 
 ipcMain.on("close-monitor-window", (event, uid) => {
   if (!uid) return;
-  const monitor = monitorWindows[uid];
-  if (monitor && !monitor.isDestroyed()) {
-    monitor.close();
-  }
+  closeMonitorProgrammatically(uid);
 });
 
 ipcMain.on("monitor-toggle-width", () => {
@@ -6857,6 +7584,17 @@ ipcMain.on("monitor-control-automation", (_event, uid, state) => {
   BrowserWindow.getAllWindows().forEach((win) => {
     if (!win.isDestroyed() && win.webContents) {
       win.webContents.send("control-automation", uid, state);
+    }
+  });
+});
+
+// Aksi per pesan dari monitor (kirim ulang / lewati); diproses renderer utama
+// yang memegang antrean.
+ipcMain.on("monitor-queue-action", (_event, uid, messageId, action) => {
+  if (!uid || messageId == null || !["retry", "skip"].includes(action)) return;
+  BrowserWindow.getAllWindows().forEach((win) => {
+    if (!win.isDestroyed() && win.webContents) {
+      win.webContents.send("automation-queue-action", uid, String(messageId), action);
     }
   });
 });
@@ -7015,6 +7753,11 @@ ipcMain.handle("is-device-running", (_event, uid) => {
   if (hubDevices.has(uid)) return true;
   const deviceWindow = deviceWindows[uid];
   return !!(deviceWindow && !deviceWindow.isDestroyed());
+});
+
+ipcMain.handle("is-whatsapp-connected", async (_event, uid) => {
+  if (!uid) return { connected: false, reason: "UID tidak valid." };
+  return getWhatsAppWebConnection(deviceWindows[uid]);
 });
 
 ipcMain.handle("load-devices", (_event, dbType) => {
@@ -7437,6 +8180,88 @@ ipcMain.handle("get-logs", async () => {
       success: false,
       error: error.message,
     };
+  }
+});
+
+// Laporan diagnosa satu file untuk dikirim ke support: versi, OS, modul,
+// ringkasan device (token/UID disamarkan) dan potongan log terakhir.
+function maskSecret(value = "") {
+  const raw = String(value || "");
+  return raw.length <= 6 ? "***" : `${raw.slice(0, 4)}…${raw.slice(-2)}`;
+}
+
+function buildDiagnosticsReport() {
+  const lines = [];
+  const section = (title) => lines.push("", `=== ${title} ===`);
+  lines.push(`StarBox diagnostics — ${new Date().toISOString()}`);
+
+  section("Aplikasi");
+  lines.push(`Versi: ${APP_VERSION}`);
+  lines.push(`Electron ${process.versions.electron} / Chrome ${process.versions.chrome} / Node ${process.versions.node}`);
+  lines.push(`OS: ${os.platform()} ${os.release()} (${os.arch()})`);
+  lines.push(`CPU: ${os.cpus()?.[0]?.model || "-"} x${os.cpus()?.length || 0}`);
+  lines.push(`RAM: ${Math.round(os.freemem() / 1048576)} MB bebas dari ${Math.round(os.totalmem() / 1048576)} MB`);
+  lines.push(`Uptime aplikasi: ${Math.round(process.uptime() / 60)} menit`);
+
+  section("Modul");
+  try {
+    (moduleLoader?.list() || []).forEach((mod) => {
+      lines.push(`${mod.id} v${mod.version} [${mod.source}] enabled=${mod.enabled} loaded=${mod.loaded}${mod.error ? ` error=${mod.error}` : ""}`);
+    });
+  } catch (err) {
+    lines.push(`Gagal membaca modul: ${err?.message || err}`);
+  }
+
+  section("Device");
+  try {
+    const data = fs.existsSync(DB_PATH) ? JSON.parse(fs.readFileSync(DB_PATH, "utf8")) : { devices: [] };
+    (data.devices || []).forEach((device) => {
+      const running = Boolean(deviceWindows[device.uid] && !deviceWindows[device.uid].isDestroyed());
+      let pendingHost = "-";
+      try {
+        pendingHost = device.pendingUrl ? new URL(normalizeAutomationHttpUrl(device.pendingUrl)).host : "-";
+      } catch (_) {}
+      lines.push(
+        `${device.name || "-"} | service=${device.service} | uid=${maskSecret(device.uid)} | running=${running} | autoSender=${Boolean(device.autoSender)} | pendingHost=${pendingHost}`
+      );
+    });
+  } catch (err) {
+    lines.push(`Gagal membaca device: ${err?.message || err}`);
+  }
+
+  section("Callback tertunda");
+  try {
+    const pendingCallbacks = store?.get(AUTOMATION_CALLBACK_RETRY_KEY, []) || [];
+    lines.push(`Jumlah: ${Array.isArray(pendingCallbacks) ? pendingCallbacks.length : 0}`);
+  } catch (_) {}
+
+  section("Log terakhir (starbox.log)");
+  try {
+    const logPath = path.join(userDataPath, "starbox.log");
+    const content = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf-8") : "";
+    lines.push(...content.split("\n").slice(-1500));
+  } catch (err) {
+    lines.push(`Gagal membaca log: ${err?.message || err}`);
+  }
+  return lines.join("\n");
+}
+
+ipcMain.handle("export-diagnostics", async (event) => {
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const parent = BrowserWindow.fromWebContents(event.sender) || undefined;
+    const { canceled, filePath } = await dialog.showSaveDialog(parent, {
+      title: "Simpan laporan diagnosa",
+      defaultPath: path.join(app.getPath("desktop"), `starbox-diagnostics-${stamp}.txt`),
+      filters: [{ name: "Teks", extensions: ["txt"] }],
+    });
+    if (canceled || !filePath) return { success: false, canceled: true };
+    fs.writeFileSync(filePath, buildDiagnosticsReport(), "utf8");
+    shell.showItemInFolder(filePath);
+    return { success: true, path: filePath };
+  } catch (error) {
+    console.error("❌ Gagal membuat laporan diagnosa:", error);
+    return { success: false, error: error.message };
   }
 });
 
@@ -7876,15 +8701,13 @@ function startRemoteClient() {
           if (!parentWindow || parentWindow.isDestroyed()) {
             throw new Error(`Device ${uid} tidak sedang berjalan`);
           }
+          monitorDismissedByUser.delete(uid);
           await ensureMonitorWindow(uid, parentWindow);
           return { ok: true };
         },
         "close-monitor-window": async (uid) => {
           if (!uid) throw new Error("uid wajib diisi");
-          const monitor = monitorWindows[uid];
-          if (monitor && !monitor.isDestroyed()) {
-            monitor.close();
-          }
+          closeMonitorProgrammatically(uid);
           delete monitorWindows[uid];
           return { ok: true };
         },

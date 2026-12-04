@@ -9,6 +9,7 @@
 
 const path = require("path");
 const BaileysManager = require("./baileys-manager");
+const AutoSender = require("./auto-sender");
 
 // Diisi oleh register(ctx)
 let ctx = null;
@@ -352,6 +353,44 @@ function registerIpcHandlers() {
       console.error("❌ Failed to set auto reject calls:", error);
       return { success: false, error: error.message };
     }
+  });
+
+  // Versi WA Web yang dipakai saat connect + kunci versi manual.
+  ipcMain.handle("wa-get-version-info", () => {
+    try {
+      return { success: true, info: BaileysManager.getWaVersionInfo() };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle("wa-set-version-override", (_event, value) => {
+    try {
+      return { success: true, info: BaileysManager.setWaVersionOverride(value) };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  // Auto Sender lewat Baileys (lihat auto-sender.js).
+  ipcMain.handle("wa-set-auto-sender", (_event, deviceId, config) => {
+    try {
+      const autoSender = AutoSender.sanitizeConfig(config || {});
+      if (autoSender.enabled && (!autoSender.pending_url || !autoSender.token)) {
+        throw new Error("Pending URL dan token wajib diisi untuk mengaktifkan Auto Sender.");
+      }
+      if (autoSender.backup_device_id === deviceId) autoSender.backup_device_id = "";
+      const device = BaileysManager.updateDevice(deviceId, { auto_sender: autoSender });
+      if (!device) throw new Error("Device tidak ditemukan.");
+      AutoSender.resetSchedule(deviceId);
+      return { success: true, device };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle("wa-get-auto-sender-status", (_event, deviceId) => {
+    return { success: true, status: AutoSender.getStatus(deviceId) };
   });
 
   ipcMain.handle("wa-get-schedules", (_event, deviceId) => {
@@ -778,6 +817,11 @@ async function start() {
       );
     }
     startWAScheduleChecker();
+    const electronNet = require("electron").net;
+    AutoSender.start({
+      BaileysManager,
+      fetchImpl: typeof electronNet?.fetch === "function" ? electronNet.fetch.bind(electronNet) : fetch,
+    });
   } catch (error) {
     console.error("❌ Failed to initialize WhatsApp Gateway:", error);
   }
@@ -792,6 +836,8 @@ function getStats() {
 }
 
 function shutdown() {
+  AutoSender.stop();
+
   if (waStatusCheckInterval) {
     clearInterval(waStatusCheckInterval);
     waStatusCheckInterval = null;

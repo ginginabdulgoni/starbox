@@ -160,6 +160,7 @@ let makeWASocket,
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   Browsers,
   P,
   QRCode;
@@ -196,6 +197,7 @@ async function loadBaileys() {
     useMultiFileAuthState = baileys.useMultiFileAuthState;
     DisconnectReason = baileys.DisconnectReason;
     fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
+    fetchLatestWaWebVersion = baileys.fetchLatestWaWebVersion;
     Browsers = baileys.Browsers;
 
     // Load QRCode library
@@ -234,6 +236,100 @@ async function loadBaileys() {
   }
 }
 
+// Versi di repo Baileys sering tertinggal dari WA Web; WhatsApp menolak versi
+// lama dengan 405 sebelum QR dikirim. Ambil client_revision langsung dari
+// web.whatsapp.com (cache 30 menit agar reconnect tidak membanjiri request),
+// fallback ke versi repo Baileys lalu versi bawaan library.
+const WA_VERSION_CACHE_TTL_MS = 30 * 60 * 1000;
+const waVersionCache = { value: null, fetchedAt: 0, promise: null };
+
+let lastWaVersion = null;
+
+function parseWaVersion(value) {
+  const raw = String(value || "").trim();
+  return /^\d+\.\d+\.\d+$/.test(raw) ? raw.split(".").map(Number) : null;
+}
+
+// Pin versi manual bila build WA Web terbaru memicu perilaku server yang
+// belum didukung Baileys: dari halaman WA Gateway (tersimpan di storage) atau
+// env STARBOX_WA_VERSION_OVERRIDE (mis. 2.3000.1056491763) yang didahulukan.
+function getWaVersionOverride() {
+  const fromEnv = parseWaVersion(process.env.STARBOX_WA_VERSION_OVERRIDE);
+  if (fromEnv) return { version: fromEnv, isLatest: false, source: "env" };
+  let fromSettings = null;
+  try {
+    fromSettings = parseWaVersion(ensureStorage().getSettings().waVersionOverride);
+  } catch (_) {}
+  if (fromSettings) return { version: fromSettings, isLatest: false, source: "override" };
+  return null;
+}
+
+function getWaVersionInfo() {
+  let baileysVersion = null;
+  try {
+    const pkgPath = path.join(path.dirname(getBaileysEntryPath()), "..", "package.json");
+    baileysVersion = JSON.parse(fs.readFileSync(pkgPath, "utf8")).version;
+  } catch (_) {}
+  let override = "";
+  try {
+    override = ensureStorage().getSettings().waVersionOverride || "";
+  } catch (_) {}
+  return {
+    current: lastWaVersion,
+    override,
+    envOverride: parseWaVersion(process.env.STARBOX_WA_VERSION_OVERRIDE) ? process.env.STARBOX_WA_VERSION_OVERRIDE.trim() : "",
+    baileysVersion,
+  };
+}
+
+// value kosong = kembali ke versi WA Web terbaru. Berlaku saat device connect berikutnya.
+function setWaVersionOverride(value) {
+  const raw = String(value || "").trim();
+  if (raw && !parseWaVersion(raw)) {
+    throw new Error("Format versi harus seperti 2.3000.1056491763");
+  }
+  ensureStorage().updateSettings({ waVersionOverride: raw });
+  waVersionCache.value = null;
+  return getWaVersionInfo();
+}
+
+async function resolveWaVersion() {
+  const web = fetchLatestWaWebVersion
+    ? await fetchLatestWaWebVersion().catch(() => null)
+    : null;
+  if (web?.isLatest && Array.isArray(web.version)) {
+    return { version: web.version, isLatest: true, source: "waweb" };
+  }
+
+  const repo = await fetchLatestBaileysVersion().catch(() => null);
+  if (repo && Array.isArray(repo.version)) {
+    return { version: repo.version, isLatest: repo.isLatest, source: "baileys" };
+  }
+
+  return { version: web?.version, isLatest: false, source: "default" };
+}
+
+async function getLatestWaVersion() {
+  const override = getWaVersionOverride();
+  if (override) return override;
+
+  const { value, fetchedAt, promise } = waVersionCache;
+  if (value?.isLatest && Date.now() - fetchedAt < WA_VERSION_CACHE_TTL_MS) return value;
+  if (promise) return promise;
+
+  waVersionCache.promise = resolveWaVersion()
+    .then((result) => {
+      waVersionCache.value = result;
+      waVersionCache.fetchedAt = Date.now();
+      return result;
+    })
+    .finally(() => {
+      waVersionCache.promise = null;
+    });
+
+  return waVersionCache.promise;
+}
+
 // SQLite Database setup
 let DB_PATH;
 let storage;
@@ -257,7 +353,10 @@ const qrGenerationAllowed = new Map();
 const qrExpiryTimers = new Map();
 const autoReconnectBlocked = new Set();
 const reconnectAttemptCount = new Map();
-const MAX_AUTO_RECONNECT = 1;
+// Reconnect bertahap untuk device yang sudah ter-pair; device yang belum
+// pernah scan QR cukup sekali agar QR tidak terus dibuat ulang.
+const RECONNECT_DELAYS_MS = [5000, 15000, 30000, 60000, 120000, 300000, 600000];
+const MAX_AUTO_RECONNECT_UNPAIRED = 1;
 const QR_EXPIRY_MS = 5 * 60 * 1000; // mark QR as expired after 5 minutes
 
 function allowQRCode(deviceId) {
@@ -485,9 +584,17 @@ async function startDevice(
     // Load auth state
     const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
 
-    // Get latest Baileys version
-    const { version, isLatest } = await fetchLatestBaileysVersion();
-    console.log(`📱 Using WA v${version.join(".")}, isLatest: ${isLatest}`);
+    // Versi WA Web live (lihat getLatestWaVersion); undefined = default Baileys
+    const { version, isLatest, source } = await getLatestWaVersion();
+    lastWaVersion = {
+      version: version ? version.join(".") : null,
+      isLatest: Boolean(isLatest),
+      source,
+      at: new Date().toISOString(),
+    };
+    console.log(
+      `📱 Using WA v${version ? version.join(".") : "default"} (${source}), isLatest: ${isLatest}`
+    );
 
     // Create socket with safe logger
     let logger;
@@ -510,7 +617,7 @@ async function startDevice(
     const browserDescriptor = getRandomBrowserDescriptor(chromeBrowserVersion);
 
     const sock = makeWASocket({
-      version,
+      ...(Array.isArray(version) ? { version } : {}),
       auth: state,
       printQRInTerminal: false,
       logger,
@@ -568,23 +675,33 @@ async function startDevice(
 
       if (connection === "close") {
         clearQRCodeExpiry(deviceId);
-        const shouldReconnect =
-          lastDisconnect?.error?.output?.statusCode !==
-          DisconnectReason.loggedOut;
+        const closeStatusCode = lastDisconnect?.error?.output?.statusCode;
+        const shouldReconnect = closeStatusCode !== DisconnectReason.loggedOut;
         const shouldBlockReconnect = autoReconnectBlocked.has(deviceId);
         const previousAttempts = reconnectAttemptCount.get(deviceId) || 0;
+        const isPaired = Boolean(state?.creds?.me?.id);
+        const maxAttempts = isPaired
+          ? RECONNECT_DELAYS_MS.length
+          : MAX_AUTO_RECONNECT_UNPAIRED;
         const isAutoReconnectAllowed =
           shouldReconnect &&
           WA_AUTO_RECONNECT &&
           !shouldBlockReconnect &&
-          previousAttempts < MAX_AUTO_RECONNECT;
+          previousAttempts < maxAttempts;
+
+        // 405 = versi klien ditolak WA; ambil ulang versi WA Web saat reconnect.
+        if (closeStatusCode === 405) {
+          waVersionCache.value = null;
+        }
         const nextStatus = isAutoReconnectAllowed
           ? "reconnecting"
           : "disconnected";
 
         console.log(
-          `❌ Connection closed for ${deviceId}, reconnect:`,
-          shouldReconnect
+          `❌ Connection closed for ${deviceId} (code ${closeStatusCode ?? "-"}), reconnect:`,
+          isAutoReconnectAllowed
+            ? `attempt ${previousAttempts + 1}/${maxAttempts}`
+            : shouldReconnect
         );
 
         activeConnections.delete(deviceId);
@@ -594,10 +711,13 @@ async function startDevice(
 
         if (isAutoReconnectAllowed) {
           reconnectAttemptCount.set(deviceId, previousAttempts + 1);
-          // Auto reconnect after 5 seconds
+          const delayMs =
+            RECONNECT_DELAYS_MS[Math.min(previousAttempts, RECONNECT_DELAYS_MS.length - 1)];
           setTimeout(() => {
+            // Bisa saja dihentikan manual selama menunggu.
+            if (autoReconnectBlocked.has(deviceId) || activeConnections.has(deviceId)) return;
             startDevice(deviceId, onQR, onConnected, onMessage, onStatusChange);
-          }, 5000);
+          }, delayMs);
         } else if (shouldReconnect && !WA_AUTO_RECONNECT) {
           console.log(
             `ℹ️ Auto-reconnect disabled for ${deviceId}; awaiting manual restart.`
@@ -761,6 +881,33 @@ async function stopDevice(deviceId, options = {}) {
 /**
  * Send message via WhatsApp
  */
+// options.media = { url, type: "image"|"document", fileName, mimetype };
+// teks pesan menjadi caption lampiran.
+function buildMessageContent(message, media) {
+  if (!media?.url) return { text: message };
+  let urlPath = "";
+  try {
+    urlPath = new URL(media.url).pathname;
+  } catch (_) {}
+  const ext = path.extname(urlPath).toLowerCase();
+  const isImage =
+    media.type === "image" ||
+    String(media.mimetype || "").startsWith("image/") ||
+    (media.type !== "document" && [".jpg", ".jpeg", ".png", ".webp"].includes(ext));
+  const caption = message || undefined;
+  if (isImage) {
+    return { image: { url: media.url }, caption };
+  }
+  const mimetype =
+    media.mimetype || (ext === ".pdf" ? "application/pdf" : "application/octet-stream");
+  return {
+    document: { url: media.url },
+    mimetype,
+    fileName: media.fileName || decodeURIComponent(path.basename(urlPath)) || "lampiran",
+    caption,
+  };
+}
+
 async function sendMessage(deviceId, phone, message, options = {}) {
   console.log(`📤 Attempting to send message from device: ${deviceId}`);
   console.log(`📤 Active connections count: ${activeConnections.size}`);
@@ -789,7 +936,7 @@ async function sendMessage(deviceId, phone, message, options = {}) {
     // Format phone number
     const jid = phone.includes("@") ? phone : `${phone}@s.whatsapp.net`;
 
-    await sock.sendMessage(jid, { text: message });
+    await sock.sendMessage(jid, buildMessageContent(message, options.media));
 
     console.log(`✅ Message sent successfully to ${phone}`);
 
@@ -815,6 +962,28 @@ async function sendMessage(deviceId, phone, message, options = {}) {
     });
     throw error;
   }
+}
+
+// Cek nomor terdaftar di WhatsApp. true/false; null bila tidak bisa dipastikan
+// (mis. timeout) agar pengiriman tetap dicoba.
+async function checkNumberOnWhatsApp(deviceId, phone) {
+  const sock = activeConnections.get(deviceId);
+  if (!sock || typeof sock.onWhatsApp !== "function") return null;
+  const jid = phone.includes("@") ? phone : `${phone}@s.whatsapp.net`;
+  try {
+    const result = await Promise.race([
+      sock.onWhatsApp(jid),
+      new Promise((resolve) => setTimeout(() => resolve(undefined), 10000)),
+    ]);
+    if (!Array.isArray(result)) return null;
+    return Boolean(result[0]?.exists);
+  } catch (_) {
+    return null;
+  }
+}
+
+function isDeviceOnline(deviceId) {
+  return activeConnections.has(deviceId) && getDevice(deviceId)?.status === "connected";
 }
 
 async function sendTypingStatus(deviceId, target) {
@@ -1094,6 +1263,10 @@ module.exports = {
   stopDevice,
   sendMessage,
   sendTypingStatus,
+  checkNumberOnWhatsApp,
+  isDeviceOnline,
+  getWaVersionInfo,
+  setWaVersionOverride,
   getConnectionStatus,
   getDeviceProfile,
   isAutoReconnectBlocked,

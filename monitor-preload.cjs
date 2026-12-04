@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('monitorAPI', {
   toggleWidth: () => ipcRenderer.send('monitor-toggle-width'),
   copyText: (value) => ipcRenderer.invoke('monitor-copy-text', value),
   triggerFetchPending: (uid) => ipcRenderer.send('monitor-trigger-fetch-pending', uid),
+  checkWhatsAppConnection: (uid) => ipcRenderer.invoke('is-whatsapp-connected', uid),
+  queueAction: (uid, messageId, action) => ipcRenderer.send('monitor-queue-action', uid, messageId, action),
   controlAutomation: (uid, state) => ipcRenderer.send('monitor-control-automation', uid, state),
   setInputGuardState: (uid, enabled) => ipcRenderer.invoke('set-input-guard-state', uid, enabled),
   updateAutomationSettings: (uid, settings) => ipcRenderer.send('monitor-update-settings', uid, settings),

@@ -2,7 +2,7 @@
 
 ## Overview
 
-WhatsApp Gateway adalah fitur baru di StarBox yang memungkinkan Anda mengelola multiple WhatsApp devices dengan auto-reply dan scheduling menggunakan library @whiskeysockets/baileys v7.0.0-rc.6.
+WhatsApp Gateway adalah fitur baru di StarBox yang memungkinkan Anda mengelola multiple WhatsApp devices dengan auto-reply dan scheduling menggunakan library @whiskeysockets/baileys v7.0.1.
 
 ## Features
 
@@ -231,7 +231,7 @@ Format: `detik menit jam tanggal bulan hari_minggu`
 
 ### Dependencies Added:
 
-- `@whiskeysockets/baileys@7.0.0-rc.6` - WhatsApp Web API
+- `@whiskeysockets/baileys@7.0.1` - WhatsApp Web API
 - `wa-gateway-data.json` - file JSON untuk menyimpan device, auto-reply, schedule, dan log; semua operasi dilakukan lewat helper JS tanpa native dependency
 - `qrcode-terminal` - QR code display
 - `qrcode` - QR code canvas rendering

@@ -19,7 +19,7 @@ const { spawnSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { OUT_DIR, readManifest, listModules, catalogEntry, sha256File, packModule, writeCatalog } = require("./pack-module");
+const { OUT_DIR, readManifest, listModules, catalogEntry, normalizeChangelog, sha256File, packModule, writeCatalog } = require("./pack-module");
 
 const CATALOG_TAG = "modules-catalog";
 const dryRun = process.argv.includes("--dry-run");
@@ -64,9 +64,14 @@ for (const id of listModules()) {
     if (dryRun) {
       console.log(`+ [dry-run] akan merilis ${tag} (${(size / 1048576).toFixed(1)} MB)`);
     } else {
+      const versionNotes =
+        normalizeChangelog(manifest.changelog).find((entry) => entry.version === manifest.version)?.notes || [];
+      const notesText = versionNotes.length
+        ? `\n\n### Perubahan\n${versionNotes.map((note) => `- ${note}`).join("\n")}`
+        : "";
       gh(["release", "create", tag, packed.zipPath, "--repo", repo,
         "--title", `Modul ${manifest.name} v${manifest.version}`,
-        "--notes", `${manifest.description || ""}\n\nSHA-256: \`${sha256}\``,
+        "--notes", `${manifest.description || ""}${notesText}\n\nSHA-256: \`${sha256}\``,
         "--latest=false"]);
       console.log(`+ ${id} v${manifest.version} dirilis (${tag})`);
     }

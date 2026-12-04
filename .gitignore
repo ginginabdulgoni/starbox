@@ -6,3 +6,6 @@ remote-server/data/*.db
 starbox
 modules/*/node_modules/
 dist-modules/
+
+# Kredensial server lokal (jangan di-commit)
+server.md

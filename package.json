@@ -1,6 +1,6 @@
 {
   "name": "starbox",
-  "version": "2.1.261015",
+  "version": "2.1.261203",
   "description": "StarBox - Emulator ringan multi-layanan",
   "main": "electron-main.js",
   "author": "Gingin Abdul Goni",
@@ -74,7 +74,8 @@
       "!modules/resource-monitor/**/*",
       "!modules/stardesk/**/*",
       "!modules/cctv/**/*",
-      "!dist-modules/**/*"
+      "!dist-modules/**/*",
+      "!web/**/*"
     ],
     "mac": {
       "target": [

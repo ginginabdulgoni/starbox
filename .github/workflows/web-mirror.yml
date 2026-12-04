@@ -1,0 +1,48 @@
+# Salin backend Laravel (folder web/) ke repo ginginabdulgoni/starbox-web.
+#
+# Backend digabung ke repo ini dengan `git subtree`, tetapi server produksi
+# masih men-deploy dari starbox-web. Workflow ini memecah riwayat web/ dengan
+# `git subtree split` (SHA commit lama tetap sama) lalu mendorongnya ke main
+# starbox-web secara fast-forward, sehingga cara deploy di server tidak berubah.
+#
+# Butuh secret WEB_MIRROR_TOKEN: fine-grained personal access token dengan
+# izin "Contents: Read and write" untuk repo starbox-web.
+name: Mirror web to starbox-web
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - ".github/workflows/web-mirror.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Split web/ history
+        run: git subtree split --prefix=web -b web-mirror
+
+      # Tanpa --force: bila starbox-web diubah langsung, push ditolak dan
+      # perubahannya harus digabung dulu ke web/ di repo ini.
+      - name: Push to starbox-web
+        env:
+          WEB_MIRROR_TOKEN: ${{ secrets.WEB_MIRROR_TOKEN }}
+        run: |
+          if [ -z "$WEB_MIRROR_TOKEN" ]; then
+            echo "::error::Secret WEB_MIRROR_TOKEN belum diatur."
+            exit 1
+          fi
+          git push "https://x-access-token:${WEB_MIRROR_TOKEN}@github.com/ginginabdulgoni/starbox-web.git" web-mirror:main

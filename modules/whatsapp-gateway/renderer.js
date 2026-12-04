@@ -37,6 +37,10 @@ const waApi = (() => {
     clearLogs:           call("wa-clear-logs"),
     openWhatsAppWeb:     call("wa-open-web"),
     sendTyping:          call("wa-send-typing"),
+    getVersionInfo:      call("wa-get-version-info"),
+    setVersionOverride:  call("wa-set-version-override"),
+    setAutoSender:       call("wa-set-auto-sender"),
+    getAutoSenderStatus: call("wa-get-auto-sender-status"),
 
     // Event listeners
     onQRCode:            on("wa-qr-code"),
@@ -1303,6 +1307,7 @@ async function openWASettingsModal(deviceId, defaultTab = "auto-reply") {
 
   syncAutoReplyToggleState(deviceId);
   syncAutoRejectCallsState(deviceId);
+  syncAutoSenderForm(deviceId);
 }
 
 function updateQRProfileStatus(device) {
@@ -1601,6 +1606,141 @@ async function handleAutoRejectCallsChange(checkbox) {
   } finally {
     checkbox.disabled = false;
   }
+}
+
+// ── Auto Sender (Baileys) ─────────────────────────────────────────────────────
+function syncAutoSenderForm(deviceId) {
+  const device = waDevicesCache[deviceId] || {};
+  const config = device.auto_sender || {};
+  const setValue = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.value = value;
+  };
+  const enabledEl = document.getElementById("autoSenderEnabled");
+  if (enabledEl) enabledEl.checked = Boolean(config.enabled);
+  setValue("autoSenderPendingUrl", config.pending_url || "");
+  setValue("autoSenderCallbackUrl", config.callback_url || "");
+  setValue("autoSenderToken", config.token || "");
+  setValue("autoSenderInterval", config.interval_sec || 30);
+  setValue("autoSenderCountryCode", config.country_code || "62");
+
+  const backupSelect = document.getElementById("autoSenderBackupDevice");
+  if (backupSelect) {
+    backupSelect.innerHTML = '<option value="">Tidak ada</option>';
+    Object.values(waDevicesCache)
+      .filter((item) => item && item.id !== deviceId)
+      .forEach((item) => {
+        const option = document.createElement("option");
+        option.value = item.id;
+        option.textContent = `${item.name || item.id}${item.phone ? ` (${item.phone})` : ""}`;
+        backupSelect.appendChild(option);
+      });
+    backupSelect.value = config.backup_device_id || "";
+  }
+  refreshAutoSenderStatus(deviceId);
+}
+
+async function refreshAutoSenderStatus(deviceId) {
+  const statusEl = document.getElementById("autoSenderStatusText");
+  if (!statusEl) return;
+  const config = waDevicesCache[deviceId]?.auto_sender;
+  if (!config?.enabled) {
+    statusEl.textContent = "Nonaktif.";
+    return;
+  }
+  try {
+    const result = await waApi.getAutoSenderStatus(deviceId);
+    const status = result?.status;
+    if (!status) {
+      statusEl.textContent = "Menunggu siklus pertama…";
+      return;
+    }
+    const parts = [`Terkirim hari ini ${status.sentToday}`, `gagal ${status.failedToday}`];
+    if (status.failover) parts.push("dikirim lewat device cadangan");
+    if (status.lastError) parts.push(`⚠️ ${status.lastError}`);
+    statusEl.textContent = parts.join(" • ");
+  } catch (_) {
+    statusEl.textContent = "";
+  }
+}
+
+async function saveAutoSenderSettings() {
+  if (!currentWADeviceId) return;
+  const value = (id) => document.getElementById(id)?.value || "";
+  const config = {
+    enabled: Boolean(document.getElementById("autoSenderEnabled")?.checked),
+    pending_url: value("autoSenderPendingUrl"),
+    callback_url: value("autoSenderCallbackUrl"),
+    token: value("autoSenderToken"),
+    interval_sec: Number(value("autoSenderInterval")) || 30,
+    country_code: value("autoSenderCountryCode"),
+    backup_device_id: value("autoSenderBackupDevice"),
+  };
+  try {
+    const result = await waApi.setAutoSender(currentWADeviceId, config);
+    if (!result?.success) throw new Error(result?.error || "Gagal menyimpan Auto Sender");
+    if (result.device) waDevicesCache[currentWADeviceId] = result.device;
+    syncAutoSenderForm(currentWADeviceId);
+    Swal.fire("Tersimpan", config.enabled ? "Auto Sender aktif." : "Auto Sender dinonaktifkan.", "success");
+  } catch (error) {
+    Swal.fire("Error", error.message || "Gagal menyimpan Auto Sender", "error");
+  }
+}
+
+// ── Versi WhatsApp Web ────────────────────────────────────────────────────────
+async function openWAVersionDialog() {
+  const escapeHtml = (value) =>
+    String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+  let info = null;
+  try {
+    const result = await waApi.getVersionInfo();
+    info = result?.info || null;
+  } catch (_) {}
+  const current = info?.current;
+  const sourceLabel = {
+    waweb: "WA Web terbaru",
+    baileys: "repo Baileys",
+    default: "bawaan Baileys",
+    override: "dikunci manual",
+    env: "env STARBOX_WA_VERSION_OVERRIDE",
+  };
+  const currentText = current?.version
+    ? `${escapeHtml(current.version)} (${escapeHtml(sourceLabel[current.source] || current.source)})`
+    : "Belum ada device yang connect sejak StarBox dibuka.";
+  const envNote = info?.envOverride
+    ? `<p style="color:#f59e0b;font-size:0.85rem;">Env STARBOX_WA_VERSION_OVERRIDE=${escapeHtml(info.envOverride)} aktif dan didahulukan.</p>`
+    : "";
+
+  const result = await Swal.fire({
+    title: "Versi WhatsApp Web",
+    html: `
+      <div style="text-align:left;font-size:0.9rem;line-height:1.6;">
+        <div><strong>Dipakai saat ini:</strong> ${currentText}</div>
+        <div><strong>Baileys:</strong> ${escapeHtml(info?.baileysVersion || "-")}</div>
+        ${envNote}
+        <p style="margin-top:12px;color:#6b7280;font-size:0.85rem;">
+          Kosongkan agar selalu memakai versi WA Web terbaru (disarankan). Isi versi
+          (mis. 2.3000.1056491763) hanya bila versi terbaru bermasalah. Berlaku saat device connect berikutnya.
+        </p>
+      </div>`,
+    input: "text",
+    inputValue: info?.override || "",
+    inputPlaceholder: "Kosong = versi terbaru",
+    showCancelButton: true,
+    confirmButtonText: "Simpan",
+    cancelButtonText: "Tutup",
+  });
+  if (!result.isConfirmed) return;
+  const saved = await waApi.setVersionOverride(result.value || "");
+  if (!saved?.success) {
+    Swal.fire("Error", saved?.error || "Gagal menyimpan versi", "error");
+    return;
+  }
+  Swal.fire(
+    "Tersimpan",
+    result.value ? `Versi dikunci ke ${result.value}.` : "Memakai versi WA Web terbaru.",
+    "success"
+  );
 }
 
 function formatCronExpression(dateValue, recurrence) {

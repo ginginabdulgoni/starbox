@@ -8,6 +8,7 @@ const DEFAULT_STRUCTURE = {
   autoReplies: [],
   schedules: [],
   messageLogs: [],
+  settings: {},
 };
 
 function ensureFile(filePath) {
@@ -25,6 +26,10 @@ function ensureFile(filePath) {
   }
 }
 
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 function safeParse(json) {
   try {
     const parsed = JSON.parse(json || "{}");
@@ -33,6 +38,7 @@ function safeParse(json) {
       autoReplies: Array.isArray(parsed.autoReplies) ? parsed.autoReplies : [],
       schedules: Array.isArray(parsed.schedules) ? parsed.schedules : [],
       messageLogs: Array.isArray(parsed.messageLogs) ? parsed.messageLogs : [],
+      settings: isPlainObject(parsed.settings) ? parsed.settings : {},
     };
   } catch (err) {
     console.error("❌ Gagal parse WA storage:", err);
@@ -63,6 +69,7 @@ class WAGatewayStorage {
         autoReplies: Array.isArray(data.autoReplies) ? data.autoReplies : [],
         schedules: Array.isArray(data.schedules) ? data.schedules : [],
         messageLogs: Array.isArray(data.messageLogs) ? data.messageLogs : [],
+        settings: isPlainObject(data.settings) ? data.settings : {},
       };
       fs.writeFileSync(this.filePath, JSON.stringify(normalized, null, 2), "utf8");
       return normalized;
@@ -70,6 +77,18 @@ class WAGatewayStorage {
       console.error("❌ Gagal menulis WA storage:", err);
       return data;
     }
+  }
+
+  // Pengaturan global modul (mis. versi WA yang dikunci).
+  getSettings() {
+    return { ...this._read().settings };
+  }
+
+  updateSettings(patch = {}) {
+    const data = this._read();
+    data.settings = { ...data.settings, ...patch };
+    this._write(data);
+    return { ...data.settings };
   }
 
   getDevices() {

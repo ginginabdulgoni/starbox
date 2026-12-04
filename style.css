@@ -4562,6 +4562,7 @@ body.theme-mode-light .filter-chip.is-active .filter-badge {
 .mod-chip-muted { color: var(--color-muted, #94a3b8); }
 .mod-card-details summary { cursor: pointer; font-size: 0.78rem; color: var(--color-muted, #94a3b8); }
 .mod-card-details code { display: block; margin-top: 6px; font-size: 0.75rem; line-height: 1.6; }
+.mod-changelog { margin: 4px 0 6px 18px; padding: 0; font-size: 0.8rem; line-height: 1.6; }
 .mod-card-actions { display: flex; justify-content: flex-end; }
 .mod-status { padding: 2px 9px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; white-space: nowrap; }
 .mod-status-on { background: rgba(34, 197, 94, 0.15); color: var(--color-success, #22c55e); }

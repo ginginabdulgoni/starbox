@@ -1116,6 +1116,7 @@ let automationFetchRunning = false;
 const AUTOMATION_MIN_FETCH_INTERVAL_MS = 5000; // minimal 5 detik agar tidak terlalu agresif
 const AUTOMATION_RATE_WINDOW_MS = 60000; // 1 menit
 const AUTOMATION_FETCH_INTERVAL_MS = 60000; // interval fetch saat antrean kosong
+const AUTOMATION_WHATSAPP_READY_RETRY_MS = 3000; // cek kesiapan WA saat startup
 const AUTOMATION_IDLE_FETCH_INTERVAL_MS = 60000; // 60 detik saat antrean kosong
 const automationMonitorMeta = {
   lastFetch: null,
@@ -2671,6 +2672,175 @@ function buildDownloadListHtml(downloads = {}) {
   return `<ul class="version-download-list">${items}</ul>`;
 }
 
+// ── Changelog ─────────────────────────────────────────────────────────────────
+// Teks changelog dari admin di-escape; baris berawalan "-", "*" atau "•"
+// menjadi daftar poin, baris lain menjadi paragraf.
+const CHANGELOG_SEEN_VERSION_KEY = "starbox-changelog-seen-version";
+
+function escapeChangelogText(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[ch]);
+}
+
+function formatChangelogHtml(text) {
+  const blocks = [];
+  let bullets = [];
+  const flushBullets = () => {
+    if (bullets.length) blocks.push(`<ul>${bullets.join("")}</ul>`);
+    bullets = [];
+  };
+  String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .forEach((line) => {
+      if (!line) {
+        flushBullets();
+        return;
+      }
+      const bullet = line.match(/^[-*•]\s+(.*)$/);
+      if (bullet) {
+        bullets.push(`<li>${escapeChangelogText(bullet[1])}</li>`);
+      } else {
+        flushBullets();
+        blocks.push(`<p>${escapeChangelogText(line)}</p>`);
+      }
+    });
+  flushBullets();
+  return blocks.join("");
+}
+
+function formatReleaseDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
+}
+
+let changelogReleasesCache = [];
+
+async function loadChangelogPage() {
+  const list = document.getElementById("changelogList");
+  const statusEl = document.getElementById("changelogStatus");
+  const versionEl = document.getElementById("changelogCurrentVersion");
+  if (!list || !window.electronAPI?.getReleaseHistory) return;
+  const setStatus = (text) => {
+    if (!statusEl) return;
+    statusEl.textContent = text || "";
+    statusEl.hidden = !text;
+  };
+
+  setStatus("Memuat changelog…");
+  let result;
+  try {
+    result = await window.electronAPI.getReleaseHistory(VERSION_CHECK_CHANNEL);
+  } catch (err) {
+    result = { success: false, message: err?.message };
+  }
+  const currentVersion = result?.currentVersion || currentAppVersion || "";
+  if (versionEl) versionEl.textContent = `Versi Anda: ${currentVersion || "-"}`;
+
+  if (!result?.success) {
+    list.innerHTML = "";
+    setStatus(`Changelog belum bisa dimuat. ${result?.message || "Periksa koneksi internet."}`);
+    return;
+  }
+
+  const releases = Array.isArray(result.releases) ? result.releases : [];
+  changelogReleasesCache = releases;
+  setStatus(
+    !releases.length
+      ? "Belum ada catatan rilis."
+      : result.cached
+      ? `Mode offline: menampilkan data tersimpan${result.fetchedAt ? ` (${formatReleaseDate(result.fetchedAt)})` : ""}.`
+      : ""
+  );
+
+  list.innerHTML = releases
+    .map((release, index) => {
+      const comparison = currentVersion ? compareVersions(release.version, currentVersion) : -1;
+      const isCurrent = comparison === 0;
+      const isNewer = comparison > 0;
+      const badges = [
+        isCurrent ? '<span class="cl-badge cl-badge-current">Versi Anda</span>' : "",
+        isNewer ? '<span class="cl-badge cl-badge-newer">Baru</span>' : "",
+      ].join("");
+      const date = formatReleaseDate(release.published_at);
+      const body = formatChangelogHtml(release.changelog) || '<p style="color:#94a3b8;">Tidak ada catatan.</p>';
+      const updateButton = isNewer
+        ? `<div style="margin-top:10px;"><button type="button" onclick="openChangelogRelease(${index})"><i class="bi bi-download"></i> Lihat &amp; unduh</button></div>`
+        : "";
+      return `
+        <article class="cl-release${isCurrent ? " is-current" : ""}${isNewer ? " is-newer" : ""}">
+          <div class="cl-release-head">
+            <span class="cl-release-version">v${escapeChangelogText(release.version)}</span>
+            ${badges}
+            ${date ? `<span class="cl-release-date">${escapeChangelogText(date)}</span>` : ""}
+          </div>
+          <div class="cl-release-body">${body}</div>
+          ${updateButton}
+        </article>`;
+    })
+    .join("");
+}
+
+function openChangelogRelease(index) {
+  const release = changelogReleasesCache[index];
+  if (release) showVersionInfoDialog(release);
+}
+
+// Tampilkan "Apa yang baru" sekali setelah aplikasi diperbarui. Instalasi baru
+// hanya mencatat versi agar pengguna baru tidak langsung disodori changelog.
+async function showWhatsNewAfterUpdate() {
+  if (!window.electronAPI?.getReleaseHistory) return;
+  let result;
+  try {
+    result = await window.electronAPI.getReleaseHistory(VERSION_CHECK_CHANNEL);
+  } catch (_) {
+    return;
+  }
+  const currentVersion = result?.currentVersion;
+  if (!currentVersion) return;
+  let seenVersion = null;
+  try {
+    seenVersion = localStorage.getItem(CHANGELOG_SEEN_VERSION_KEY);
+  } catch (_) {}
+  const markSeen = () => {
+    try {
+      localStorage.setItem(CHANGELOG_SEEN_VERSION_KEY, currentVersion);
+    } catch (_) {}
+  };
+  if (!seenVersion) {
+    markSeen();
+    return;
+  }
+  if (seenVersion === currentVersion || !result.success) return;
+
+  // Versi rilis belum tercatat di server: coba lagi saat aplikasi dibuka berikutnya.
+  const release = (result.releases || []).find((item) => item.version === currentVersion);
+  if (!release) return;
+  markSeen();
+  const body = formatChangelogHtml(release.changelog);
+  if (!body) return;
+  const choice = await Swal.fire({
+    title: `Apa yang baru di v${escapeChangelogText(currentVersion)}`,
+    html: `<div class="cl-release-body" style="text-align:left;max-height:55vh;overflow-y:auto;">${body}</div>`,
+    icon: "info",
+    width: 620,
+    showCancelButton: true,
+    confirmButtonText: "Lihat semua changelog",
+    cancelButtonText: "Tutup",
+  });
+  if (choice.isConfirmed) switchPage("changelog");
+}
+
+window.loadChangelogPage = loadChangelogPage;
+window.openChangelogRelease = openChangelogRelease;
+
 function showVersionInfoDialog(info) {
   if (!info) return;
   const changelogHtml = (info.changelog || "")
@@ -3023,6 +3193,54 @@ function cloneConnectionLog(source = []) {
   return Array.isArray(source) ? source.map((entry) => ({ ...entry })) : [];
 }
 
+// Pengaturan Auto Sender per device disimpan di localStorage agar tidak
+// hilang saat StarBox di-restart.
+const AUTOMATION_SETTINGS_STORAGE_PREFIX = "starbox:automation-settings:";
+const PERSISTED_AUTOMATION_SETTINGS = [
+  "fetchIntervalMs",
+  "sendRatePerMinute",
+  "dailyMessageLimit",
+  "warmupEnabled",
+  "operatingHoursEnabled",
+  "operatingStart",
+  "operatingEnd",
+  "defaultCountryCode",
+];
+const DEFAULT_AUTOMATION_COUNTRY_CODE = "62";
+
+function sanitizeCountryCode(value) {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  return /^[1-9]\d{0,3}$/.test(digits) ? digits : DEFAULT_AUTOMATION_COUNTRY_CODE;
+}
+
+function loadPersistedAutomationSettings(session) {
+  if (!session?.uid) return;
+  try {
+    const saved = JSON.parse(
+      localStorage.getItem(AUTOMATION_SETTINGS_STORAGE_PREFIX + session.uid) || "null"
+    );
+    if (!saved || typeof saved !== "object") return;
+    PERSISTED_AUTOMATION_SETTINGS.forEach((key) => {
+      if (key in saved) session[key] = saved[key];
+    });
+    session.defaultCountryCode = sanitizeCountryCode(session.defaultCountryCode);
+  } catch (_) {}
+}
+
+function persistAutomationSettings(session) {
+  if (!session?.uid) return;
+  try {
+    const data = {};
+    PERSISTED_AUTOMATION_SETTINGS.forEach((key) => {
+      data[key] = session[key] ?? null;
+    });
+    localStorage.setItem(
+      AUTOMATION_SETTINGS_STORAGE_PREFIX + session.uid,
+      JSON.stringify(data)
+    );
+  } catch (_) {}
+}
+
 function getOrCreateAutomationSession(deviceOrUid) {
   const uid =
     typeof deviceOrUid === "string" ? deviceOrUid : deviceOrUid?.uid || null;
@@ -3042,12 +3260,23 @@ function getOrCreateAutomationSession(deviceOrUid) {
       connectionLog: [],
       fetchToastMessage: null,
       isSending: false,
+      waitingWhatsAppReady: false,
+      whatsappWebStatus: "Memuat WA Web…",
       fetchTimer: null, // Timer individual untuk fetch per device
       fetchIntervalMs: AUTOMATION_FETCH_INTERVAL_MS,
       sendRatePerMinute: null,
+      dailyMessageLimit: null,
+      warmupEnabled: false,
+      operatingHoursEnabled: false,
+      operatingStart: "08:00",
+      operatingEnd: "20:00",
+      defaultCountryCode: DEFAULT_AUTOMATION_COUNTRY_CODE,
+      dailyWindowDate: "",
+      dailyWindowSent: 0,
       rateWindowStart: null,
       rateWindowSent: 0,
     };
+    loadPersistedAutomationSettings(session);
     automationSessions.set(uid, session);
   }
 
@@ -3189,6 +3418,47 @@ function sanitizeMessagesPerMinute(value) {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return null;
   return Math.max(1, Math.floor(num));
+}
+
+function sanitizeDailyMessageLimit(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.max(1, Math.floor(num));
+}
+
+function isWithinOperatingHours(session) {
+  if (!session?.operatingHoursEnabled) return true;
+  const now = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date());
+  const start = session.operatingStart || "08:00";
+  const end = session.operatingEnd || "20:00";
+  return start <= end ? now >= start && now <= end : now >= start || now <= end;
+}
+
+function getDailySendState(session = getActiveSession()) {
+  const today = new Date().toLocaleDateString("en-CA");
+  const configured = sanitizeDailyMessageLimit(session?.dailyMessageLimit);
+  const limit = session?.warmupEnabled ? Math.min(configured || Infinity, 20) : configured;
+  if (!limit) return { limit: null, remaining: Infinity };
+  const storageKey = `starbox:automation-daily:${session?.uid || "default"}`;
+  if (session.dailyWindowDate !== today) {
+    session.dailyWindowSent = 0;
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+      if (saved?.date === today) session.dailyWindowSent = Number(saved.sent) || 0;
+    } catch (_) {}
+    session.dailyWindowDate = today;
+  }
+  const used = Number.isFinite(session.dailyWindowSent) ? session.dailyWindowSent : 0;
+  return { limit, remaining: Math.max(0, limit - used) };
+}
+
+function persistDailySendCounter(session) {
+  try {
+    localStorage.setItem(`starbox:automation-daily:${session?.uid || "default"}`, JSON.stringify({
+      date: session.dailyWindowDate,
+      sent: Number(session.dailyWindowSent) || 0,
+    }));
+  } catch (_) {}
 }
 
 function getSendRateState(session = getActiveSession(), nowMs = Date.now()) {
@@ -3471,7 +3741,8 @@ function broadcastAutomationMonitor(session = getActiveSession(), extra = {}) {
   const queue = getAutomationQueueSnapshot(session);
   const total = queue.length;
   const done = queue.filter((item) => item.status === "done").length;
-  const pending = queue.filter((item) => item.status !== "done").length;
+  const failed = queue.filter((item) => item.status === "failed").length;
+  const pending = total - done - failed;
 
   const extraClone = { ...extra };
   const connectionPayload =
@@ -3495,7 +3766,7 @@ function broadcastAutomationMonitor(session = getActiveSession(), extra = {}) {
     deviceName: session.deviceName || "",
     pendingUrl: session.pendingUrl,
     queue,
-    counts: { total, pending, done },
+    counts: { total, pending, done, failed },
     lastFetch: effectiveMeta.lastFetch,
     error: effectiveMeta.error,
     activeId: effectiveMeta.activeId,
@@ -3505,6 +3776,13 @@ function broadcastAutomationMonitor(session = getActiveSession(), extra = {}) {
     connectionLog: connectionLogPayload,
     fetchIntervalMs: getSessionFetchIntervalMs(session),
     messagesPerMinute: sanitizeMessagesPerMinute(session.sendRatePerMinute),
+    dailyMessageLimit: sanitizeDailyMessageLimit(session.dailyMessageLimit),
+    warmupEnabled: Boolean(session.warmupEnabled),
+    operatingHoursEnabled: Boolean(session.operatingHoursEnabled),
+    operatingStart: session.operatingStart || "08:00",
+    operatingEnd: session.operatingEnd || "20:00",
+    defaultCountryCode: sanitizeCountryCode(session.defaultCountryCode),
+    whatsappWebStatus: session.whatsappWebStatus || "Memuat WA Web…",
     ...extraClone,
   };
 
@@ -3560,17 +3838,19 @@ async function fetchPendingMessagesForDevice(
   let response;
 
   try {
-    response = await fetch(requestUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        uid: device.uid,
-        service: device.service,
-        services: device.service,
-      }),
-    });
+    const requestPayload = {
+      uid: device.uid,
+      service: device.service,
+      services: device.service,
+    };
+    const mainProcessPost = window.electronAPI?.postAutomationJson;
+    response = mainProcessPost
+      ? await mainProcessPost(requestUrl, requestPayload)
+      : await fetch(requestUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(requestPayload),
+        });
 
     if (!response.ok) {
       throw new Error(
@@ -3578,7 +3858,7 @@ async function fetchPendingMessagesForDevice(
       );
     }
 
-    const payload = await response.json();
+    const payload = mainProcessPost ? response.data : await response.json();
     const rawMessages = Array.isArray(payload)
       ? payload
       : Array.isArray(payload?.messages)
@@ -3642,6 +3922,19 @@ async function fetchPendingMessagesForDevice(
   }
 }
 
+// done = terkirim, failed = gagal permanen (mis. nomor tidak terdaftar di WA).
+// Keduanya tidak dikirim ulang dan tidak menahan fetch berikutnya.
+function isAutomationFinalStatus(status) {
+  const normalized = String(status || "").toLowerCase();
+  return normalized === "done" || normalized === "failed";
+}
+
+// Hanya status pending yang dikirim/menahan fetch. "syncing" (terkirim,
+// menunggu callback) tidak boleh menahan antrean sampai StarBox di-restart.
+function isAutomationSendableStatus(status) {
+  return String(status || "pending").toLowerCase() === "pending";
+}
+
 function mergeAutomationMessages(newItems = [], session = getActiveSession()) {
   if (!session) return;
   const previousMap = new Map(
@@ -3657,9 +3950,11 @@ function mergeAutomationMessages(newItems = [], session = getActiveSession()) {
       if (!key) return null;
       const previous = previousMap.get(key);
       const currentStatus = (item.status || "pending").toLowerCase();
-      let nextStatus = currentStatus;
-      if (previous?.status === "done" && currentStatus !== "done") {
-        nextStatus = "done";
+      // Status failed dari server tetap dicoba kirim seperti sebelumnya;
+      // failed lokal (mis. nomor tidak terdaftar) bersifat final.
+      let nextStatus = currentStatus === "failed" ? "pending" : currentStatus;
+      if (isAutomationFinalStatus(previous?.status) && nextStatus !== "done") {
+        nextStatus = previous.status;
       }
       const priority = normalizeAutomationPriority(
         item.priority ?? previous?.priority
@@ -3670,6 +3965,11 @@ function mergeAutomationMessages(newItems = [], session = getActiveSession()) {
         message: item.message,
         status: nextStatus,
         priority,
+        // Lampiran opsional (gambar/PDF) dari billing.
+        media_url: item.media_url || item.file_url || undefined,
+        media_type: item.media_type || undefined,
+        file_name: item.file_name || undefined,
+        mimetype: item.mimetype || undefined,
       };
     })
     .filter(Boolean);
@@ -3689,8 +3989,8 @@ function sortAutomationMessages(session = getActiveSession(), items = null) {
   target.sort((a, b) => {
     const statusA = (a.status || "pending").toLowerCase();
     const statusB = (b.status || "pending").toLowerCase();
-    const doneA = statusA === "done";
-    const doneB = statusB === "done";
+    const doneA = isAutomationFinalStatus(statusA);
+    const doneB = isAutomationFinalStatus(statusB);
     if (doneA !== doneB) {
       return doneA ? 1 : -1;
     }
@@ -3783,6 +4083,30 @@ async function refreshAutomationMessagesForSession(session, options = {}) {
     }
   }
 
+  // Jangan menarik antrean dari billing selama WA Web masih memuat atau
+  // menampilkan QR. Ini mencegah status pesan berubah sebelum sesi siap.
+  if ((session.service || "").toLowerCase() === "wa" && window.electronAPI?.isWhatsAppConnected) {
+    const waState = await window.electronAPI.isWhatsAppConnected(session.uid);
+    if (!waState?.connected) {
+      notifyAutomationWhatsAppIssue(session, waState?.reason);
+      session.waitingWhatsAppReady = true;
+      session.whatsappWebStatus = waState?.reason || "Memuat WA Web…";
+      updateSessionMonitorMeta(session, {
+        error: waState?.reason || "Menunggu WhatsApp Web terhubung.",
+        typing: false,
+      });
+      broadcastAutomationMonitor(session, {
+        error: waState?.reason || "Menunggu WhatsApp Web terhubung.",
+        typing: false,
+      });
+      return;
+    }
+    session.waitingWhatsAppReady = false;
+    session.waWasConnected = true;
+    session.whatsappWebStatus = waState.source === "wpp" ? "Connected (WPP)" : "Connected (UI)";
+    broadcastAutomationMonitor(session, { whatsappWebStatus: session.whatsappWebStatus, error: null });
+  }
+
   if (!session.pendingUrl) {
     setSessionMessages(session, []);
     updateSessionMonitorMeta(session, {
@@ -3828,9 +4152,7 @@ async function refreshAutomationMessagesForSession(session, options = {}) {
     });
 
     // Otomatis picu pengiriman segera jika ada pesan pending di antrean
-    const pendingCount = (session.messages || []).filter(
-      (item) => item.status !== "done"
-    ).length;
+    const pendingCount = pendingAutomationCount(session);
     if (pendingCount > 0 && !session.isSending && !session.isPaused) {
       ensureAutomationLoop();
       setTimeout(() => {
@@ -3948,8 +4270,9 @@ async function syncAutomationSource(devices = [], options = {}) {
 
 function pendingAutomationCount(session = getActiveSession()) {
   if (!session) return 0;
-  return (session.messages || []).filter((item) => item.status !== "done")
-    .length;
+  return (session.messages || []).filter((item) =>
+    isAutomationSendableStatus(item.status)
+  ).length;
 }
 
 function applyAutomationSettingsUpdate(uid, payload = {}) {
@@ -3988,11 +4311,43 @@ function applyAutomationSettingsUpdate(uid, payload = {}) {
     }
   }
 
+  if ("dailyMessageLimit" in payload) {
+    session.dailyMessageLimit = sanitizeDailyMessageLimit(payload.dailyMessageLimit);
+    changed = true;
+  }
+  if ("warmupEnabled" in payload) {
+    session.warmupEnabled = Boolean(payload.warmupEnabled);
+    changed = true;
+  }
+  if ("operatingHoursEnabled" in payload) {
+    session.operatingHoursEnabled = Boolean(payload.operatingHoursEnabled);
+    changed = true;
+  }
+  if ("operatingStart" in payload) {
+    session.operatingStart = payload.operatingStart || "08:00";
+    changed = true;
+  }
+  if ("operatingEnd" in payload) {
+    session.operatingEnd = payload.operatingEnd || "20:00";
+    changed = true;
+  }
+  if ("defaultCountryCode" in payload) {
+    session.defaultCountryCode = sanitizeCountryCode(payload.defaultCountryCode);
+    changed = true;
+  }
+
   if (changed) {
     broadcastAutomationMonitor(session, {
       fetchIntervalMs: getSessionFetchIntervalMs(session),
       messagesPerMinute: sanitizeMessagesPerMinute(session.sendRatePerMinute),
+      dailyMessageLimit: sanitizeDailyMessageLimit(session.dailyMessageLimit),
+      warmupEnabled: Boolean(session.warmupEnabled),
+      operatingHoursEnabled: Boolean(session.operatingHoursEnabled),
+      operatingStart: session.operatingStart || "08:00",
+      operatingEnd: session.operatingEnd || "20:00",
+      defaultCountryCode: sanitizeCountryCode(session.defaultCountryCode),
     });
+    persistAutomationSettings(session);
     if (isSessionActive(session)) {
       persistActiveAutomationSession();
     }
@@ -4061,8 +4416,7 @@ function markAutomationStatus(results = [], session = getActiveSession()) {
   const nextMessages = current.map((item) => {
     const key = item.id ?? item.phone;
     if (statusMap.has(key)) {
-      let newStatus = statusMap.get(key);
-      if (newStatus === "failed") newStatus = "done";
+      const newStatus = statusMap.get(key);
       if (item.status !== newStatus) {
         updated = true;
         return { ...item, status: newStatus };
@@ -4506,7 +4860,7 @@ async function renderDevices(devices) {
           window.electronAPI.focusDevice(device.uid);
         }
         if (device.autoSender && window.electronAPI?.ensureMonitorWindow) {
-          window.electronAPI.ensureMonitorWindow(device.uid);
+          window.electronAPI.ensureMonitorWindow(device.uid, { userInitiated: true });
         }
         if (device.autoSender) {
           automationPrimaryUid = device.uid;
@@ -4611,6 +4965,15 @@ async function renderDevices(devices) {
           chromeCheckbox.checked = !!device.useChromeNative;
         }
       }
+      const replyEnabled = document.getElementById("editAutoReply");
+      const replyMessage = document.getElementById("editAutoReplyMessage");
+      const replyKeywords = document.getElementById("editAutoReplyKeywords");
+      const replyCooldown = document.getElementById("editAutoReplyCooldown");
+      if (replyEnabled) replyEnabled.checked = !!device.autoReply;
+      if (replyMessage) replyMessage.value = device.autoReplyMessage || "";
+      if (replyKeywords) replyKeywords.value = device.autoReplyKeywords || "";
+      if (replyCooldown) replyCooldown.value = device.autoReplyCooldownMinutes || 60;
+      refreshLocalAutoReplyUI("edit", device.service);
       const editCustomInput = document.getElementById("editCustomServiceUrl");
       if (editCustomInput) {
         editCustomInput.value = device.customUrl || "";
@@ -4753,6 +5116,12 @@ async function sendAutomationQueueForSession(session, options = {}) {
   }
 
   if (session.isSending) return;
+  if (!isWithinOperatingHours(session)) {
+    const message = `Pengiriman ditahan di luar jam operasional (${session.operatingStart || "08:00"}–${session.operatingEnd || "20:00"} WIB).`;
+    broadcastAutomationMonitor(session, { error: message, typing: false });
+    if (!silent) showToast(message, 3500, "info");
+    return;
+  }
   session.isSending = true;
 
   try {
@@ -4760,8 +5129,8 @@ async function sendAutomationQueueForSession(session, options = {}) {
       await refreshAutomationMessagesForSession(session, { silent: true });
     }
 
-    const pending = (session.messages || []).filter(
-      (item) => item.status !== "done"
+    const pending = (session.messages || []).filter((item) =>
+      isAutomationSendableStatus(item.status)
     );
     if (!pending.length) {
       if (!silent && !silentIfEmpty) {
@@ -4806,11 +5175,13 @@ async function sendAutomationQueueForSession(session, options = {}) {
       rateState.limit == null
         ? effectiveLimit
         : Math.min(effectiveLimit, rateState.remaining);
+    const dailyState = getDailySendState(session);
+    const allowedByDaily = Math.min(allowedByRate, dailyState.remaining);
 
     const batchSize =
-      allowedByRate === Infinity
+      allowedByDaily === Infinity
         ? pending.length
-        : Math.max(0, Math.min(pending.length, allowedByRate));
+        : Math.max(0, Math.min(pending.length, allowedByDaily));
 
     const batch =
       batchSize >= pending.length ? pending : pending.slice(0, batchSize);
@@ -4822,6 +5193,9 @@ async function sendAutomationQueueForSession(session, options = {}) {
             rateState.resetInMs / 1000
           )}s`
         );
+      }
+      if (dailyState.limit && dailyState.remaining <= 0 && !silent) {
+        showToast(`Batas harian ${dailyState.limit} pesan telah tercapai.`, 3500, "warning");
       }
       broadcastAutomationMonitor(session, { typing: false, activeId: null });
       return;
@@ -4839,6 +5213,7 @@ async function sendAutomationQueueForSession(session, options = {}) {
         pendingUrl: session.pendingUrl,
         callbackUrl,
         silent: true,
+        defaultCountryCode: sanitizeCountryCode(session.defaultCountryCode),
       }
     );
 
@@ -4847,6 +5222,14 @@ async function sendAutomationQueueForSession(session, options = {}) {
         rateState.windowStart || session.rateWindowStart || Date.now();
       const nextCount = (session.rateWindowSent || 0) + batch.length;
       session.rateWindowSent = Math.min(rateState.limit, nextCount);
+    }
+    const sentToday = Array.isArray(results)
+      ? results.filter((item) => item.status === "done").length
+      : 0;
+    if (sentToday > 0) {
+      getDailySendState(session);
+      session.dailyWindowSent = (session.dailyWindowSent || 0) + sentToday;
+      persistDailySendCounter(session);
     }
 
     if (Array.isArray(results) && results.length) {
@@ -4863,7 +5246,7 @@ async function sendAutomationQueueForSession(session, options = {}) {
           "success"
         );
       }
-      const failed = results.filter((item) => item.status !== "done");
+      const failed = results.filter((item) => item.status === "failed");
       if (failed.length && !silent) {
         showToast(
           `${failed.length} pesan gagal dikirim pada ${
@@ -4924,6 +5307,87 @@ async function sendAutomationQueueForSession(session, options = {}) {
     loadAllDevices();
     if (isSessionActive(session)) {
       persistActiveAutomationSession();
+    }
+  }
+}
+
+// Aksi manual dari monitor: "retry" mengantrekan ulang pesan gagal,
+// "skip" menandai pesan pending sebagai gagal (dilaporkan ke server agar
+// tidak diambil lagi) sehingga antrean pelanggan lain bisa jalan.
+// Notifikasi desktop saat WA device Auto Sender terputus atau minta scan QR,
+// agar admin tahu sebelum pelanggan komplain pesan tidak masuk. Dibatasi
+// sekali per 30 menit per device.
+const AUTOMATION_WA_ALERT_INTERVAL_MS = 30 * 60 * 1000;
+function notifyAutomationWhatsAppIssue(session, reason = "") {
+  if (!session) return;
+  const needsQr = /scan QR|belum login/i.test(String(reason || ""));
+  if (!session.waWasConnected && !needsQr) return;
+  session.waWasConnected = false;
+  const now = Date.now();
+  if (now - (session.lastWaAlertAt || 0) < AUTOMATION_WA_ALERT_INTERVAL_MS) return;
+  session.lastWaAlertAt = now;
+  const title = `WhatsApp ${session.deviceName || session.uid} ${needsQr ? "perlu scan QR" : "terputus"}`;
+  const body = `${reason || "WhatsApp Web tidak terhubung."} Auto Sender ditahan sampai terhubung kembali.`;
+  try {
+    if (typeof Notification !== "undefined") new Notification(title, { body });
+  } catch (_) {}
+  showToast(`${title}. ${body}`, 6000, "warning");
+}
+
+async function handleAutomationQueueAction(uid, messageId, action) {
+  const session = automationSessions.get(uid);
+  if (!session) return;
+  const item = (session.messages || []).find(
+    (entry) => String(entry.id ?? entry.phone) === String(messageId)
+  );
+  if (!item) return;
+  const status = String(item.status || "pending").toLowerCase();
+
+  if (action === "retry" && status === "failed") {
+    setSessionMessages(
+      session,
+      sortAutomationMessages(
+        session,
+        session.messages.map((entry) =>
+          entry === item ? { ...entry, status: "pending" } : entry
+        )
+      )
+    );
+    broadcastAutomationMonitor(session, { error: null });
+    if (!session.isSending && !session.isPaused) {
+      runAutomationTickForSession(session).catch((err) =>
+        console.error("Retry send tick error:", err)
+      );
+    }
+    return;
+  }
+
+  if (action === "skip" && isAutomationSendableStatus(status)) {
+    setSessionMessages(
+      session,
+      sortAutomationMessages(
+        session,
+        session.messages.map((entry) =>
+          entry === item ? { ...entry, status: "failed" } : entry
+        )
+      )
+    );
+    broadcastAutomationMonitor(session);
+    const callbackUrl = resolveAutomationCallbackUrl(
+      session.pendingUrl,
+      session.callbackUrl
+    );
+    if (callbackUrl && window.electronAPI?.postAutomationJson) {
+      try {
+        await window.electronAPI.postAutomationJson(callbackUrl, {
+          status: "failed",
+          id: item.id ?? item.phone,
+          uid: session.uid,
+          error: "Dilewati manual dari StarBox",
+        });
+      } catch (err) {
+        console.warn("Gagal melaporkan pesan yang dilewati:", err?.message || err);
+      }
     }
   }
 }
@@ -4989,7 +5453,9 @@ function startDeviceFetchTimer(session) {
     } catch (err) {
       console.error(`Fetch error for ${session.uid}:`, err);
     } finally {
-      const delay = getNextFetchIntervalMs(session);
+      const delay = session.waitingWhatsAppReady
+        ? AUTOMATION_WHATSAPP_READY_RETRY_MS
+        : getNextFetchIntervalMs(session);
       if (delay == null) {
         clearNextAutomationFetch(session);
         session.fetchTimer = null;
@@ -5059,8 +5525,8 @@ async function runAutomationTickForSession(session) {
     return false;
   }
 
-  const pendingMessages = (session.messages || []).filter(
-    (item) => item.status !== "done"
+  const pendingMessages = (session.messages || []).filter((item) =>
+    isAutomationSendableStatus(item.status)
   );
   if (!pendingMessages.length) return false;
 
@@ -5305,6 +5771,19 @@ function filterServicesByPage(pageName) {
   });
 }
 
+function refreshLocalAutoReplyUI(prefix, service) {
+  const section = document.getElementById(`${prefix}AutoReplySection`);
+  const checkbox = document.getElementById(`${prefix}AutoReply`);
+  const options = document.getElementById(`${prefix}AutoReplyOptions`);
+  const native = document.getElementById(prefix === "device" ? "deviceUseChromeNative" : "editUseChromeNative");
+  // Auto Reply Web Emulator dinonaktifkan; gunakan WhatsApp Gateway untuk
+  // Auto Reply lokal yang stabil.
+  const allowed = false;
+  if (section) section.style.display = allowed ? "block" : "none";
+  if (!allowed && checkbox) checkbox.checked = false;
+  if (options) options.style.display = allowed && checkbox?.checked ? "block" : "none";
+}
+
 function openModal() {
   document.getElementById("addModal").style.display = "flex";
   updateAddDeviceQuotaHint();
@@ -5325,6 +5804,7 @@ function openModal() {
   if (typeof refreshAddAutoSenderUI === "function") {
     refreshAddAutoSenderUI();
   }
+  refreshLocalAutoReplyUI("device", document.getElementById("deviceService")?.value);
   setTimeout(() => {
     const input = document.getElementById("deviceName");
     if (input) input.focus();
@@ -5348,6 +5828,9 @@ function closeModal() {
   if (pendingUrlEl) pendingUrlEl.value = "";
   if (customUrlEl) customUrlEl.value = "";
   if (callbackEl) callbackEl.value = "";
+  ["deviceAutoReply", "deviceAutoReplyMessage", "deviceAutoReplyKeywords"].forEach((id) => {
+    const el = document.getElementById(id); if (el) el.type === "checkbox" ? (el.checked = false) : (el.value = "");
+  });
   toggleCustomServiceSection(false);
   if (hasAndroidModule()) toggleAndroidSpecSection(false);
   if (androidSpecSelect && hasAndroidModule()) {
@@ -5440,6 +5923,10 @@ async function submitDevice() {
   const callbackUrl = autoSenderEnabled
     ? (callbackInput?.value || "").trim()
     : "";
+  const autoReply = isWhatsApp && !useChromeNative && !!document.getElementById("deviceAutoReply")?.checked;
+  const autoReplyMessage = autoReply ? (document.getElementById("deviceAutoReplyMessage")?.value || "").trim() : "";
+  const autoReplyKeywords = autoReply ? (document.getElementById("deviceAutoReplyKeywords")?.value || "").trim() : "";
+  const autoReplyCooldownMinutes = Number(document.getElementById("deviceAutoReplyCooldown")?.value || 60);
   const androidSpecSelect = document.getElementById("androidSpecPreset");
   const selectedAndroidSpecId =
     service === "android" && hasAndroidModule()
@@ -5451,6 +5938,9 @@ async function submitDevice() {
   if (!name) {
     showToast("Nama device wajib diisi.", 3000, "warning");
     return;
+  }
+  if (autoReply && !autoReplyMessage) {
+    showToast("Pesan Auto Reply wajib diisi.", 3000, "warning"); return;
   }
 
   // Validasi mode untuk WhatsApp: minimal iPad Pro 11" (834x1194)
@@ -5501,6 +5991,10 @@ async function submitDevice() {
       callbackUrl,
       customUrl,
       useChromeNative,
+      autoReply,
+      autoReplyMessage,
+      autoReplyKeywords,
+      autoReplyCooldownMinutes,
       androidSpec,
     });
     if (result.success) {
@@ -5526,6 +6020,14 @@ async function submitDevice() {
 
 // Jalankan saat awal
 window.addEventListener("DOMContentLoaded", () => {
+  ["device", "edit"].forEach((prefix) => {
+    document.getElementById(`${prefix}AutoReply`)?.addEventListener("change", () =>
+      refreshLocalAutoReplyUI(prefix, prefix === "device" ? document.getElementById("deviceService")?.value : window.currentEditService)
+    );
+  });
+  document.getElementById("deviceService")?.addEventListener("change", () =>
+    refreshLocalAutoReplyUI("device", document.getElementById("deviceService")?.value)
+  );
   resolveAssetPath(DEFAULT_ICON_ASSET).catch(() => {});
   hydrateStaticAssetImages();
   initThemeSelector();
@@ -5610,6 +6112,11 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
   checkLatestVersion({ silent: true });
+  setTimeout(() => {
+    showWhatsNewAfterUpdate().catch((err) =>
+      console.warn("⚠️ Gagal menampilkan changelog:", err?.message || err)
+    );
+  }, 3000);
   const deviceSearchInput = document.getElementById("deviceSearchInput");
   if (deviceSearchInput) {
     deviceSearchInput.addEventListener("input", (event) => {
@@ -5667,6 +6174,28 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  if (window.electronAPI?.onAutomationQueueAction) {
+    window.electronAPI.onAutomationQueueAction((uid, messageId, action) => {
+      handleAutomationQueueAction(uid, messageId, action).catch((err) =>
+        console.error("Aksi antrean gagal:", err)
+      );
+    });
+  }
+
+  if (window.electronAPI?.onAutomationCallbackSynced) {
+    window.electronAPI.onAutomationCallbackSynced((uid, messageId, status) => {
+      const session = automationSessions.get(uid);
+      if (!session) return;
+      session.messages = (session.messages || []).map((item) =>
+        String(item.id ?? item.phone) === String(messageId)
+          ? { ...item, status: status === "failed" ? "failed" : "done" }
+          : item
+      );
+      broadcastAutomationMonitor(session, { error: null, typing: false });
+      if (isSessionActive(session)) persistActiveAutomationSession();
+    });
+  }
+
   // Listener untuk kontrol automation (play/pause/stop)
   if (window.electronAPI?.onControlAutomation) {
     window.electronAPI.onControlAutomation((uid, state) => {
@@ -5685,9 +6214,7 @@ window.addEventListener("DOMContentLoaded", () => {
           startDeviceFetchTimer(session);
           console.log(`▶️ Automation resumed untuk ${uid}`);
         }
-        const pendingCount = (session.messages || []).filter(
-          (item) => item.status !== "done"
-        ).length;
+        const pendingCount = pendingAutomationCount(session);
         if (pendingCount > 0 && !session.isSending) {
           runAutomationTickForSession(session).catch((err) =>
             console.error("Resume send tick error:", err)
@@ -6627,6 +7154,9 @@ if (document.readyState === "loading") {
       : undefined;
     if (page === "community-map" && typeof window.initCommunityMapPage === "function") {
       window.initCommunityMapPage();
+    }
+    if (page === "changelog") {
+      loadChangelogPage();
     }
     if (page === "android-ios" && typeof window.refreshAccelStatus === "function") {
       window.refreshAccelStatus();

@@ -205,6 +205,47 @@
     return `${note}<div class="mod-card-actions">${buttons.join("")}</div>`;
   }
 
+  /** Changelog modul: array katalog [{version, notes}] atau map manifest {versi: [catatan]}. */
+  function changelogEntries(changelog) {
+    if (Array.isArray(changelog)) {
+      return changelog.filter((e) => e && e.version && Array.isArray(e.notes));
+    }
+    if (changelog && typeof changelog === "object") {
+      return Object.keys(changelog).map((version) => ({
+        version,
+        notes: [].concat(changelog[version] || []).map(String),
+      }));
+    }
+    return [];
+  }
+
+  /** "Apa yang baru": versi katalog yang lebih baru saat ada update, atau perubahan versi terpasang. */
+  function renderChangelog(mod) {
+    let entries = [];
+    let title = "";
+    if (mod.updateAvailable) {
+      entries = changelogEntries(mod.catalog?.changelog).filter(
+        (e) => compareVersions(e.version, mod.version) > 0
+      );
+      title = "Apa yang baru di update ini";
+    } else if (mod.installed) {
+      entries = changelogEntries(mod.changelog).filter((e) => e.version === mod.version);
+      title = `Perubahan di v${mod.version}`;
+    } else {
+      entries = changelogEntries(mod.catalog?.changelog).slice(0, 1);
+      title = entries.length ? `Perubahan di v${entries[0].version}` : "";
+    }
+    entries = entries.filter((e) => e.notes.length);
+    if (!entries.length) return "";
+    const body = entries
+      .sort((a, b) => compareVersions(b.version, a.version))
+      .map((e) => `<div class="mod-card-section">v${esc(e.version)}</div>
+        <ul class="mod-changelog">${e.notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>`)
+      .join("");
+    return `<details class="mod-card-details"${mod.updateAvailable ? " open" : ""}>
+        <summary><i class="bi bi-stars"></i> ${esc(title)}</summary>${body}</details>`;
+  }
+
   /** Ikon modul: gambar dari manifest.iconImage, atau ikon Bootstrap. */
   function iconHtml(icon, iconUrl) {
     return iconUrl
@@ -234,6 +275,7 @@
         </div>
         <p class="mod-card-desc">${esc(mod.description)}</p>
         ${mod.error ? `<p class="mod-card-error"><i class="bi bi-exclamation-triangle"></i> ${esc(mod.error)}</p>` : ""}
+        ${renderChangelog(mod)}
         <div class="mod-card-section">Izin yang dipakai</div>
         <div class="mod-chips">${renderPermissionChips(mod.permissions || [])}</div>
         ${mod.installed ? `<details class="mod-card-details">

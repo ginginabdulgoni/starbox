@@ -6,6 +6,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 StarBox is an Electron-based desktop application that runs multiple web services (WhatsApp, Telegram, Gmail, etc.) and native emulators (Android, iOS) in isolated sessions. Each "device" has its own session partition (`persist:<uid>`) ensuring separate cookies and storage.
 
+## Repository Layout
+
+This repo also holds the backend (monorepo):
+- Root: the Electron app (StarBox).
+- `web/`: the Laravel backend behind `DEFAULT_API_BASE_URL` (starbox.weagate.com / `http://starbox.test`): auth, packages, app releases (`/api/version`, `/api/releases`), community map, Remox/MikroTik sync. It was merged from `ginginabdulgoni/starbox-web` with `git subtree`, history intact.
+- `web/` is excluded from the installer (`!web/**/*` in `build.files`); keep it that way.
+- Production still deploys from `starbox-web`: `.github/workflows/web-mirror.yml` pushes `git subtree split --prefix=web` to its `main` on every push to `main` that touches `web/` (secret `WEB_MIRROR_TOKEN`). Do not commit to `starbox-web` directly; the mirror push is fast-forward only.
+- Backend setup/tests: `cd web && composer install && cp .env.example .env && php artisan key:generate && php artisan test`.
+- Ship API and app changes that depend on each other in the same commit/PR; keep old app versions working (new endpoints, additive fields).
+
 ## Development Commands
 
 ```bash
@@ -215,6 +225,13 @@ API expects:
 }
 ```
 
+Auto Sender details:
+- Monitor settings (interval, rate/day limits, operating hours, default country code) persist per device in renderer `localStorage` (`starbox:automation-settings:<uid>`).
+- Statuses: `pending` (sendable), `syncing` (sent, callback pending), `done`, `failed` (final: unregistered number, timeout, skipped). Only `pending` is sent or holds the next fetch. Failed callbacks send `error`; callbacks require `success: true` or are queued for retry.
+- Monitor actions: retry (failed → pending) and skip (pending → failed, reported to the server) via `monitor-queue-action`.
+- Optional attachment on a pending item: `media_url` (+ `media_type` image|document, `file_name`, `mimetype`); the main process downloads it (max 10 MB) and WPP sends it with `message` as caption.
+- `modules/whatsapp-gateway/auto-sender.js` runs the same getpendingmessage/updatestatusmessage flow over Baileys (per-device `auto_sender` config, optional `backup_device_id` failover after 2 min offline). WA Web version: live from web.whatsapp.com, pinnable from the WA Gateway page or `STARBOX_WA_VERSION_OVERRIDE`.
+
 ## Android Emulator Presets
 
 Three performance presets defined in `ANDROID_SPEC_PRESETS`:
@@ -330,6 +347,8 @@ Features are being split into modules under `modules/<id>/` (built-in) or `<user
 - Upgrading users: `modules-suggested` (electron-main.js) looks for data left by features that are now modules (remox-connections.json, cctv-cameras.json, db/cron-jobs.json, Android devices, …) and the Modules page offers "Pasang semua".
 - `npm run modules:install` installs module deps for dev; `npm run modules:pack -- <id> [--base-url <url/>]` builds `dist-modules/<id>-<ver>.zip` + `catalog.json`.
 - Module deps must stay compatible with Electron's Node (Electron 25 = Node 18.15); the WA lockfile was seeded from the core lockfile for that reason.
+- Module changelog: `manifest.changelog` = `{ "<version>": ["note", …] }`. `scripts/pack-module.js` puts the last 10 versions into `catalog.json`, `release-modules.js` adds the current version's notes to the GitHub release, and the Modules page shows "Apa yang baru" for updates (newer catalog versions) or the installed version's notes.
+- App changelog: the **Changelog** page (`page-changelog`, renderer `loadChangelogPage()`) lists releases from the backend `GET /api/releases?channel=&limit=` (Laravel `starbox`, table `app_releases`, managed in admin), cached in electron-store for offline. After an update, `showWhatsNewAfterUpdate()` shows the current version's changelog once (`starbox-changelog-seen-version`). Changelog text is escaped; lines starting with `-`, `*` or `•` become bullets.
 - Manifest extras: `iconImage` (module-relative .svg/.png shown instead of the Bootstrap `icon` in the sidebar and Modules page), `pageAfter`, `pageLabel`, `rendererDeps` / `styleDeps` (cdnjs/jsdelivr only), `coreServices` (core functions exposed via `ctx.services`), `icon`, `ipc.send` (fire-and-forget channels → `ipcMain.on`, renderer `electronAPI.modules.send`); module main may export `start()` (awaited after app ready) and `api` (read by core via `moduleLoader.getApi(id)`).
 - Download modules today: `whatsapp-gateway` (Baileys), `remox` (SSH/Telnet/RDP; `ssh2` installed pure-JS with `--omit=optional`), `mikrotik` (uses Remox via `ctx.getModuleApi("remox")`, declared in `optionalModules`) and `os-virtual` (QEMU/VNC; `vm-storage.js`, `vnc-viewer.html`, `vnc-preload.cjs` live in the module).
 - `starcapture` (screenshot/recording, global shortcuts) and `android-ios` (AVD emulator, ADB remote + scrcpy, StarSync, iOS Simulator) are download modules too. Core is now only the Web Emulator, Peta Komunitas and the Modules page; every other feature (cctv, android-ios, whatsapp-gateway, remox, mikrotik, os-virtual, starcapture, cron, resource-monitor, stardesk) is a download module.
