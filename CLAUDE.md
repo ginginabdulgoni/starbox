@@ -6,6 +6,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 StarBox is an Electron-based desktop application that runs multiple web services (WhatsApp, Telegram, Gmail, etc.) and native emulators (Android, iOS) in isolated sessions. Each "device" has its own session partition (`persist:<uid>`) ensuring separate cookies and storage.
 
+## Repository Layout
+
+This repo also holds the backend (monorepo):
+- Root: the Electron app (StarBox).
+- `web/`: the Laravel backend behind `DEFAULT_API_BASE_URL` (starbox.weagate.com / `http://starbox.test`): auth, packages, app releases (`/api/version`, `/api/releases`), community map, Remox/MikroTik sync. It was merged from `ginginabdulgoni/starbox-web` with `git subtree`, history intact.
+- `web/` is excluded from the installer (`!web/**/*` in `build.files`); keep it that way.
+- Production still deploys from `starbox-web`: `.github/workflows/web-mirror.yml` pushes `git subtree split --prefix=web` to its `main` on every push to `main` that touches `web/` (secret `WEB_MIRROR_TOKEN`). Do not commit to `starbox-web` directly; the mirror push is fast-forward only.
+- Backend setup/tests: `cd web && composer install && cp .env.example .env && php artisan key:generate && php artisan test`.
+- Ship API and app changes that depend on each other in the same commit/PR; keep old app versions working (new endpoints, additive fields).
+
 ## Development Commands
 
 ```bash
