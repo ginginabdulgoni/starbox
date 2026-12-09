@@ -1114,7 +1114,7 @@ let automationTimer = null;
 let automationFetchTimer = null;
 let automationFetchRunning = false;
 const AUTOMATION_MIN_FETCH_INTERVAL_MS = 5000; // minimal 5 detik agar tidak terlalu agresif
-const AUTOMATION_RATE_WINDOW_MS = 60000; // 1 menit
+const AUTOMATION_MAX_SEND_COOLDOWN_MS = 24 * 60 * 60 * 1000; // jeda antar pesan maks. 24 jam
 const AUTOMATION_FETCH_INTERVAL_MS = 60000; // interval fetch saat antrean kosong
 const AUTOMATION_WHATSAPP_READY_RETRY_MS = 3000; // cek kesiapan WA saat startup
 const AUTOMATION_IDLE_FETCH_INTERVAL_MS = 60000; // 60 detik saat antrean kosong
@@ -3198,15 +3198,18 @@ function cloneConnectionLog(source = []) {
 const AUTOMATION_SETTINGS_STORAGE_PREFIX = "starbox:automation-settings:";
 const PERSISTED_AUTOMATION_SETTINGS = [
   "fetchIntervalMs",
-  "sendRatePerMinute",
+  "sendCooldownMs",
+  "queueWaveSize",
   "dailyMessageLimit",
   "warmupEnabled",
   "operatingHoursEnabled",
   "operatingStart",
   "operatingEnd",
+  "operatingDays",
   "defaultCountryCode",
 ];
 const DEFAULT_AUTOMATION_COUNTRY_CODE = "62";
+const ALL_OPERATING_DAYS = [0, 1, 2, 3, 4, 5, 6];
 
 function sanitizeCountryCode(value) {
   const digits = String(value ?? "").replace(/\D/g, "");
@@ -3223,6 +3226,12 @@ function loadPersistedAutomationSettings(session) {
     PERSISTED_AUTOMATION_SETTINGS.forEach((key) => {
       if (key in saved) session[key] = saved[key];
     });
+    // "Batas pesan per menit" lama diganti cooldown: N pesan/menit menjadi
+    // jeda 60/N detik antar pesan.
+    const legacyRate = Math.floor(Number(saved.sendRatePerMinute));
+    if (legacyRate > 0 && !("sendCooldownMs" in saved)) {
+      session.sendCooldownMs = Math.ceil(60 / legacyRate) * 1000;
+    }
     session.defaultCountryCode = sanitizeCountryCode(session.defaultCountryCode);
   } catch (_) {}
 }
@@ -3264,17 +3273,19 @@ function getOrCreateAutomationSession(deviceOrUid) {
       whatsappWebStatus: "Memuat WA Web…",
       fetchTimer: null, // Timer individual untuk fetch per device
       fetchIntervalMs: AUTOMATION_FETCH_INTERVAL_MS,
-      sendRatePerMinute: null,
+      sendCooldownMs: null, // jeda antar pesan (cooldown); null = kirim beruntun
+      queueWaveSize: null, // maks. pesan pending per get pending; null = semua
+      lastSendAt: 0,
+      sendCooldownTimer: null,
       dailyMessageLimit: null,
       warmupEnabled: false,
       operatingHoursEnabled: false,
       operatingStart: "08:00",
       operatingEnd: "20:00",
+      operatingDays: ALL_OPERATING_DAYS, // 0 = Minggu … 6 = Sabtu (WIB)
       defaultCountryCode: DEFAULT_AUTOMATION_COUNTRY_CODE,
       dailyWindowDate: "",
       dailyWindowSent: 0,
-      rateWindowStart: null,
-      rateWindowSent: 0,
     };
     loadPersistedAutomationSettings(session);
     automationSessions.set(uid, session);
@@ -3296,19 +3307,8 @@ function getOrCreateAutomationSession(deviceOrUid) {
     AUTOMATION_FETCH_INTERVAL_MS;
   session.fetchIntervalMs = sanitizedInterval;
 
-  const sanitizedRate = sanitizeMessagesPerMinute(session.sendRatePerMinute);
-  session.sendRatePerMinute = sanitizedRate;
-  if (!sanitizedRate) {
-    session.rateWindowStart = null;
-    session.rateWindowSent = 0;
-  } else {
-    if (!session.rateWindowStart) {
-      session.rateWindowStart = Date.now();
-      session.rateWindowSent = 0;
-    } else if (!Number.isFinite(session.rateWindowSent)) {
-      session.rateWindowSent = 0;
-    }
-  }
+  session.sendCooldownMs = sanitizeSendCooldownMs(session.sendCooldownMs);
+  session.queueWaveSize = sanitizeQueueWaveSize(session.queueWaveSize);
 
   return session;
 }
@@ -3383,6 +3383,7 @@ function removeAutomationSession(uid) {
   const session = automationSessions.get(uid);
   if (session) {
     stopDeviceFetchTimer(session);
+    clearTimeout(session.sendCooldownTimer);
   }
 
   automationSessions.delete(uid);
@@ -3414,10 +3415,16 @@ function getSessionFetchIntervalMs(session = getActiveSession()) {
   return sanitized ?? AUTOMATION_FETCH_INTERVAL_MS;
 }
 
-function sanitizeMessagesPerMinute(value) {
+function sanitizeQueueWaveSize(value) {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return null;
   return Math.max(1, Math.floor(num));
+}
+
+function sanitizeSendCooldownMs(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 1000) return null;
+  return Math.min(AUTOMATION_MAX_SEND_COOLDOWN_MS, Math.round(num / 1000) * 1000);
 }
 
 function sanitizeDailyMessageLimit(value) {
@@ -3426,12 +3433,56 @@ function sanitizeDailyMessageLimit(value) {
   return Math.max(1, Math.floor(num));
 }
 
+function sanitizeOperatingDays(value) {
+  const days = Array.isArray(value)
+    ? [...new Set(value.map(Number))].filter((day) => Number.isInteger(day) && day >= 0 && day <= 6).sort()
+    : [];
+  return days.length ? days : ALL_OPERATING_DAYS;
+}
+
+const JAKARTA_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+// Hari (0 = Minggu) dan detik sejak tengah malam menurut WIB.
+function getJakartaClock() {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Jakarta", weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+  const part = (type) => parts.find((item) => item.type === type)?.value;
+  return {
+    day: Math.max(0, JAKARTA_WEEKDAYS.indexOf(part("weekday"))),
+    seconds: Number(part("hour")) * 3600 + Number(part("minute")) * 60 + Number(part("second")),
+  };
+}
+
+function parseClockSeconds(value, fallback) {
+  const [hour, minute] = String(value || fallback).split(":").map(Number);
+  return (hour || 0) * 3600 + (minute || 0) * 60;
+}
+
+// Jadwal melewati tengah malam (mis. 22:00–06:00) milik hari saat jam mulai.
 function isWithinOperatingHours(session) {
   if (!session?.operatingHoursEnabled) return true;
-  const now = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date());
-  const start = session.operatingStart || "08:00";
-  const end = session.operatingEnd || "20:00";
-  return start <= end ? now >= start && now <= end : now >= start || now <= end;
+  const { day, seconds } = getJakartaClock();
+  const days = sanitizeOperatingDays(session.operatingDays);
+  const start = parseClockSeconds(session.operatingStart, "08:00");
+  const end = parseClockSeconds(session.operatingEnd, "20:00") + 59;
+  if (start <= end) return days.includes(day) && seconds >= start && seconds <= end;
+  if (seconds >= start) return days.includes(day);
+  return seconds <= end && days.includes((day + 6) % 7);
+}
+
+// Sisa waktu (ms) sampai jam operasional dimulai lagi pada hari aktif (WIB).
+function getMsUntilOperatingStart(session) {
+  const { day, seconds } = getJakartaClock();
+  const days = sanitizeOperatingDays(session?.operatingDays);
+  const start = parseClockSeconds(session?.operatingStart, "08:00");
+  for (let offset = 0; offset <= 7; offset += 1) {
+    const diff = offset * 24 * 3600 + start - seconds;
+    if (diff > 0 && days.includes((day + offset) % 7)) return diff * 1000 + 1000;
+  }
+  return 24 * 3600 * 1000;
+}
+
+function getOperatingHoursHoldMessage(session) {
+  return `Di luar jadwal operasional (${session.operatingStart || "08:00"}–${session.operatingEnd || "20:00"} WIB), get pending dan pengiriman ditahan.`;
 }
 
 function getDailySendState(session = getActiveSession()) {
@@ -3461,29 +3512,37 @@ function persistDailySendCounter(session) {
   } catch (_) {}
 }
 
-function getSendRateState(session = getActiveSession(), nowMs = Date.now()) {
-  const limit = sanitizeMessagesPerMinute(session?.sendRatePerMinute);
-  if (!limit) {
-    return { limit: null, remaining: Infinity, resetInMs: 0 };
+// Cooldown: dengan jeda aktif, satu pesan dieksekusi per putaran lalu
+// pesan berikutnya menunggu sampai jeda habis.
+function getSendCooldownState(session = getActiveSession(), nowMs = Date.now()) {
+  const cooldownMs = sanitizeSendCooldownMs(session?.sendCooldownMs);
+  if (!cooldownMs || !session.lastSendAt) {
+    return { cooldownMs, nextSendAt: null, waitMs: 0 };
   }
+  const nextSendAt = session.lastSendAt + cooldownMs;
+  return { cooldownMs, nextSendAt, waitMs: Math.max(0, nextSendAt - nowMs) };
+}
 
-  let windowStart = session.rateWindowStart || nowMs;
-  let used = Number.isFinite(session.rateWindowSent)
-    ? session.rateWindowSent
-    : 0;
+function getNextSendAtIso(session) {
+  const { nextSendAt, waitMs } = getSendCooldownState(session);
+  return waitMs > 0 ? new Date(nextSendAt).toISOString() : null;
+}
 
-  if (nowMs - windowStart >= AUTOMATION_RATE_WINDOW_MS) {
-    windowStart = nowMs;
-    used = 0;
-  }
-
-  const remaining = Math.max(0, limit - used);
-  const resetInMs = Math.max(
-    0,
-    AUTOMATION_RATE_WINDOW_MS - (nowMs - windowStart)
-  );
-
-  return { limit, remaining, resetInMs, windowStart, used };
+// Timer presisi agar pesan berikutnya keluar tepat saat cooldown habis,
+// bukan menunggu putaran kirim 15 detik berikutnya.
+function scheduleCooldownSend(session) {
+  if (!session) return;
+  clearTimeout(session.sendCooldownTimer);
+  session.sendCooldownTimer = null;
+  const { waitMs } = getSendCooldownState(session);
+  if (waitMs <= 0) return;
+  session.sendCooldownTimer = setTimeout(() => {
+    session.sendCooldownTimer = null;
+    if (session.isPaused || !automationSessions.has(session.uid)) return;
+    runAutomationTickForSession(session).catch((err) =>
+      console.error("Cooldown send tick error:", err)
+    );
+  }, waitMs + 250);
 }
 
 function getNextFetchIntervalMs(session = getActiveSession()) {
@@ -3491,6 +3550,10 @@ function getNextFetchIntervalMs(session = getActiveSession()) {
   const pendingCount = pendingAutomationCount(session);
   if (pendingCount > 0) {
     return null; // hentikan fetch saat masih ada antrian pending
+  }
+  // Di luar jam operasional, get pending berikutnya tepat saat jam mulai.
+  if (!isWithinOperatingHours(session)) {
+    return getMsUntilOperatingStart(session);
   }
   return getSessionFetchIntervalMs(session);
 }
@@ -3775,12 +3838,15 @@ function broadcastAutomationMonitor(session = getActiveSession(), extra = {}) {
     connection: connectionPayload,
     connectionLog: connectionLogPayload,
     fetchIntervalMs: getSessionFetchIntervalMs(session),
-    messagesPerMinute: sanitizeMessagesPerMinute(session.sendRatePerMinute),
+    sendCooldownMs: sanitizeSendCooldownMs(session.sendCooldownMs),
+    queueWaveSize: sanitizeQueueWaveSize(session.queueWaveSize),
+    nextSendAt: getNextSendAtIso(session),
     dailyMessageLimit: sanitizeDailyMessageLimit(session.dailyMessageLimit),
     warmupEnabled: Boolean(session.warmupEnabled),
     operatingHoursEnabled: Boolean(session.operatingHoursEnabled),
     operatingStart: session.operatingStart || "08:00",
     operatingEnd: session.operatingEnd || "20:00",
+    operatingDays: sanitizeOperatingDays(session.operatingDays),
     defaultCountryCode: sanitizeCountryCode(session.defaultCountryCode),
     whatsappWebStatus: session.whatsappWebStatus || "Memuat WA Web…",
     ...extraClone,
@@ -3843,6 +3909,10 @@ async function fetchPendingMessagesForDevice(
       service: device.service,
       services: device.service,
     };
+    // Gelombang antrian: server yang mendukung bisa membatasi jumlah pesan;
+    // yang tidak, tetap dipotong di mergeAutomationMessages.
+    const waveSize = sanitizeQueueWaveSize(session?.queueWaveSize);
+    if (waveSize) requestPayload.limit = waveSize;
     const mainProcessPost = window.electronAPI?.postAutomationJson;
     response = mainProcessPost
       ? await mainProcessPost(requestUrl, requestPayload)
@@ -3974,7 +4044,16 @@ function mergeAutomationMessages(newItems = [], session = getActiveSession()) {
     })
     .filter(Boolean);
 
-  const sorted = sortAutomationMessages(session, merged);
+  let sorted = sortAutomationMessages(session, merged);
+  // Hanya N pesan pending teratas yang masuk antrean; sisanya tetap pending
+  // di server dan terambil pada get pending berikutnya.
+  const waveSize = sanitizeQueueWaveSize(session.queueWaveSize);
+  if (waveSize) {
+    let taken = 0;
+    sorted = sorted.filter(
+      (item) => !isAutomationSendableStatus(item.status) || ++taken <= waveSize
+    );
+  }
   setSessionMessages(session, sorted);
 }
 
@@ -4067,6 +4146,14 @@ async function refreshAutomationMessagesForSession(session, options = {}) {
         `⏸ Automation untuk ${session.uid} sedang paused, skip fetch`
       );
     }
+    return;
+  }
+
+  if (!isWithinOperatingHours(session)) {
+    const message = getOperatingHoursHoldMessage(session);
+    scheduleNextAutomationFetch(Date.now(), session, getNextFetchIntervalMs(session));
+    broadcastAutomationMonitor(session, { error: message, typing: false });
+    if (!silent) showToast(message, 3500, "info");
     return;
   }
 
@@ -4281,6 +4368,11 @@ function applyAutomationSettingsUpdate(uid, payload = {}) {
   if (!session) return;
 
   let changed = false;
+  // Jadwal get pending bergantung pada interval dan jam operasional;
+  // dihitung ulang setelah semua nilai baru diterapkan.
+  const rescheduleFetch = ["fetchIntervalMs", "operatingHoursEnabled", "operatingStart", "operatingEnd", "operatingDays"].some(
+    (key) => key in payload
+  );
 
   if ("fetchIntervalMs" in payload) {
     const sanitized =
@@ -4290,25 +4382,16 @@ function applyAutomationSettingsUpdate(uid, payload = {}) {
       session.fetchIntervalMs = sanitized;
       changed = true;
     }
-    const delay = getNextFetchIntervalMs(session);
-    scheduleNextAutomationFetch(Date.now(), session, delay);
-    if (!session.isPaused) {
-      if (session.fetchRunner) {
-        rescheduleDeviceFetchTimer(session);
-      } else if (session.pendingUrl) {
-        startDeviceFetchTimer(session);
-      }
-    }
   }
 
-  if ("messagesPerMinute" in payload) {
-    const sanitizedRate = sanitizeMessagesPerMinute(payload.messagesPerMinute);
-    if (session.sendRatePerMinute !== sanitizedRate) {
-      session.sendRatePerMinute = sanitizedRate;
-      session.rateWindowStart = sanitizedRate ? Date.now() : null;
-      session.rateWindowSent = 0;
-      changed = true;
-    }
+  if ("sendCooldownMs" in payload) {
+    session.sendCooldownMs = sanitizeSendCooldownMs(payload.sendCooldownMs);
+    scheduleCooldownSend(session);
+    changed = true;
+  }
+  if ("queueWaveSize" in payload) {
+    session.queueWaveSize = sanitizeQueueWaveSize(payload.queueWaveSize);
+    changed = true;
   }
 
   if ("dailyMessageLimit" in payload) {
@@ -4331,20 +4414,37 @@ function applyAutomationSettingsUpdate(uid, payload = {}) {
     session.operatingEnd = payload.operatingEnd || "20:00";
     changed = true;
   }
+  if ("operatingDays" in payload) {
+    session.operatingDays = sanitizeOperatingDays(payload.operatingDays);
+    changed = true;
+  }
   if ("defaultCountryCode" in payload) {
     session.defaultCountryCode = sanitizeCountryCode(payload.defaultCountryCode);
     changed = true;
   }
 
+  if (rescheduleFetch) {
+    scheduleNextAutomationFetch(Date.now(), session, getNextFetchIntervalMs(session));
+    if (!session.isPaused) {
+      if (session.fetchRunner) {
+        rescheduleDeviceFetchTimer(session);
+      } else if (session.pendingUrl) {
+        startDeviceFetchTimer(session);
+      }
+    }
+  }
+
   if (changed) {
     broadcastAutomationMonitor(session, {
       fetchIntervalMs: getSessionFetchIntervalMs(session),
-      messagesPerMinute: sanitizeMessagesPerMinute(session.sendRatePerMinute),
+      sendCooldownMs: sanitizeSendCooldownMs(session.sendCooldownMs),
+      queueWaveSize: sanitizeQueueWaveSize(session.queueWaveSize),
       dailyMessageLimit: sanitizeDailyMessageLimit(session.dailyMessageLimit),
       warmupEnabled: Boolean(session.warmupEnabled),
       operatingHoursEnabled: Boolean(session.operatingHoursEnabled),
       operatingStart: session.operatingStart || "08:00",
       operatingEnd: session.operatingEnd || "20:00",
+      operatingDays: sanitizeOperatingDays(session.operatingDays),
       defaultCountryCode: sanitizeCountryCode(session.defaultCountryCode),
     });
     persistAutomationSettings(session);
@@ -5117,7 +5217,7 @@ async function sendAutomationQueueForSession(session, options = {}) {
 
   if (session.isSending) return;
   if (!isWithinOperatingHours(session)) {
-    const message = `Pengiriman ditahan di luar jam operasional (${session.operatingStart || "08:00"}–${session.operatingEnd || "20:00"} WIB).`;
+    const message = getOperatingHoursHoldMessage(session);
     broadcastAutomationMonitor(session, { error: message, typing: false });
     if (!silent) showToast(message, 3500, "info");
     return;
@@ -5165,18 +5265,14 @@ async function sendAutomationQueueForSession(session, options = {}) {
       Number.isFinite(limit) && limit > 0
         ? Math.max(1, Math.floor(limit))
         : Infinity;
-    const rateState = getSendRateState(session);
-    if (rateState.limit) {
-      session.rateWindowStart = rateState.windowStart;
-      session.rateWindowSent = rateState.used;
-    }
-
-    const allowedByRate =
-      rateState.limit == null
-        ? effectiveLimit
-        : Math.min(effectiveLimit, rateState.remaining);
+    const cooldownState = getSendCooldownState(session);
+    const allowedByCooldown = !cooldownState.cooldownMs
+      ? effectiveLimit
+      : cooldownState.waitMs > 0
+      ? 0
+      : Math.min(effectiveLimit, 1);
     const dailyState = getDailySendState(session);
-    const allowedByDaily = Math.min(allowedByRate, dailyState.remaining);
+    const allowedByDaily = Math.min(allowedByCooldown, dailyState.remaining);
 
     const batchSize =
       allowedByDaily === Infinity
@@ -5187,12 +5283,13 @@ async function sendAutomationQueueForSession(session, options = {}) {
       batchSize >= pending.length ? pending : pending.slice(0, batchSize);
 
     if (!batch.length) {
-      if (rateState.limit && rateState.remaining <= 0) {
+      if (cooldownState.waitMs > 0) {
         console.log(
-          `⏸️ Batas ${rateState.limit} pesan/menit tercapai untuk ${session.uid}, menunggu ${Math.ceil(
-            rateState.resetInMs / 1000
+          `⏸️ Cooldown ${session.uid}, pesan berikutnya dalam ${Math.ceil(
+            cooldownState.waitMs / 1000
           )}s`
         );
+        scheduleCooldownSend(session);
       }
       if (dailyState.limit && dailyState.remaining <= 0 && !silent) {
         showToast(`Batas harian ${dailyState.limit} pesan telah tercapai.`, 3500, "warning");
@@ -5217,12 +5314,9 @@ async function sendAutomationQueueForSession(session, options = {}) {
       }
     );
 
-    if (rateState.limit) {
-      session.rateWindowStart =
-        rateState.windowStart || session.rateWindowStart || Date.now();
-      const nextCount = (session.rateWindowSent || 0) + batch.length;
-      session.rateWindowSent = Math.min(rateState.limit, nextCount);
-    }
+    // Cooldown dihitung sejak eksekusi selesai, apa pun hasilnya.
+    session.lastSendAt = Date.now();
+    scheduleCooldownSend(session);
     const sentToday = Array.isArray(results)
       ? results.filter((item) => item.status === "done").length
       : 0;
@@ -5490,6 +5584,8 @@ function stopAutomationLoop() {
   // Stop semua timer individual per device
   automationSessions.forEach((session) => {
     stopDeviceFetchTimer(session);
+    clearTimeout(session.sendCooldownTimer);
+    session.sendCooldownTimer = null;
   });
 
   automationFetchRunning = false;

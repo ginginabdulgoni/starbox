@@ -227,7 +227,9 @@ API expects:
 ```
 
 Auto Sender details:
-- Monitor settings (interval, rate/day limits, operating hours, default country code) persist per device in renderer `localStorage` (`starbox:automation-settings:<uid>`).
+- Monitor settings (get pending interval, queue wave size, send cooldown, daily limit, operating hours, default country code) persist per device in renderer `localStorage` (`starbox:automation-settings:<uid>`).
+- Queue wave (`queueWaveSize`): only the top N pending messages enter the queue per get pending (`limit` is also sent in the request); the rest stay pending on the server. Send cooldown (`sendCooldownMs`): one message per execution, the next waits until the cooldown ends (precise timer + monitor countdown). Get pending only runs once the queue has no pending items. The old `sendRatePerMinute` setting is migrated to a 60/N-second cooldown.
+- Operating schedule (WIB, `operatingHoursEnabled`/`operatingStart`/`operatingEnd`/`operatingDays` with 0 = Sunday; no days = every day) holds both get pending and sending; outside it the next get pending is scheduled for the next start on an active day. Overnight ranges (22:00–06:00) belong to the day they start.
 - Statuses: `pending` (sendable), `syncing` (sent, callback pending), `done`, `failed` (final: unregistered number, timeout, skipped). Only `pending` is sent or holds the next fetch. Failed callbacks send `error`; callbacks require `success: true` or are queued for retry.
 - Monitor actions: retry (failed → pending) and skip (pending → failed, reported to the server) via `monitor-queue-action`.
 - Optional attachment on a pending item: `media_url` (+ `media_type` image|document, `file_name`, `mimetype`); the main process downloads it (max 10 MB) and WPP sends it with `message` as caption.

@@ -218,6 +218,10 @@
         gap: 6px;
       }
 
+      .status-meta [hidden] {
+        display: none;
+      }
+
       .status-meta-list {
         flex-direction: column;
         align-items: flex-start;
@@ -335,6 +339,19 @@
       .settings-hint {
         font-size: 0.75rem;
         color: rgba(226, 232, 240, 0.7);
+      }
+
+      .operating-days {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+      }
+
+      .operating-days label {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
       }
 
       .settings-panel.is-disabled {
@@ -756,6 +773,7 @@
           <span id="monitorWhatsappWebStatus">WA Web: Memuat</span>
           <span id="monitorResponseInfo">Respon: -</span>
           <span id="monitorNextFetch">Sinkron ulang: -</span>
+          <span id="monitorNextSend" hidden>Kirim berikutnya: -</span>
         </div>
         <form id="automationSettingsForm" class="settings-panel">
           <div class="settings-row">
@@ -771,7 +789,7 @@
                 placeholder="60"
                 inputmode="numeric"
               />
-              <button type="submit" title="Simpan interval dan batas kirim">
+              <button type="submit" title="Simpan pengaturan kirim">
                 Simpan
               </button>
             </div>
@@ -780,21 +798,39 @@
             </div>
           </div>
           <div class="settings-row">
-            <label class="settings-label" for="messagesPerMinuteInput">
-              Batas pesan per menit
+            <label class="settings-label" for="queueWaveSizeInput">
+              Gelombang antrian (maks. pesan per get pending)
             </label>
             <div class="settings-input-group">
               <input
-                id="messagesPerMinuteInput"
+                id="queueWaveSizeInput"
                 type="number"
                 min="1"
                 step="1"
-                placeholder="Kosongkan untuk tanpa batas"
+                placeholder="Kosongkan untuk ambil semua"
                 inputmode="numeric"
               />
             </div>
-            <div id="messagesPerMinuteHelper" class="settings-hint">
-              Kosongkan agar proses kirim berjalan terus.
+            <div id="queueWaveSizeHelper" class="settings-hint">
+              Kosongkan agar semua pesan pending masuk antrean.
+            </div>
+          </div>
+          <div class="settings-row">
+            <label class="settings-label" for="sendCooldownInput">
+              Jeda antar pesan / cooldown (detik)
+            </label>
+            <div class="settings-input-group">
+              <input
+                id="sendCooldownInput"
+                type="number"
+                min="1"
+                step="1"
+                placeholder="Kosongkan untuk kirim beruntun"
+                inputmode="numeric"
+              />
+            </div>
+            <div id="sendCooldownHelper" class="settings-hint">
+              Kosongkan agar antrean dikirim beruntun.
             </div>
           </div>
           <div class="settings-row">
@@ -810,6 +846,16 @@
               <input id="operatingStartInput" type="time" value="08:00" />
               <input id="operatingEndInput" type="time" value="20:00" />
             </div>
+            <div id="operatingDaysInput" class="operating-days settings-hint">
+              <label><input type="checkbox" value="1" /> Sen</label>
+              <label><input type="checkbox" value="2" /> Sel</label>
+              <label><input type="checkbox" value="3" /> Rab</label>
+              <label><input type="checkbox" value="4" /> Kam</label>
+              <label><input type="checkbox" value="5" /> Jum</label>
+              <label><input type="checkbox" value="6" /> Sab</label>
+              <label><input type="checkbox" value="0" /> Min</label>
+            </div>
+            <div class="settings-hint">Di luar jam/hari ini get pending dan pengiriman berhenti, lalu lanjut otomatis saat jadwal mulai. Tanpa centang hari = setiap hari.</div>
           </div>
           <div class="settings-row">
             <label class="settings-label" for="defaultCountryCodeInput">Kode negara default</label>
@@ -911,20 +957,20 @@
       const whatsappWebStatusLabel = document.getElementById("monitorWhatsappWebStatus");
       const settingsForm = document.getElementById("automationSettingsForm");
       const fetchIntervalInput = document.getElementById("fetchIntervalInput");
-      const messagesPerMinuteInput = document.getElementById(
-        "messagesPerMinuteInput"
-      );
       const fetchIntervalHelper = document.getElementById(
         "fetchIntervalHelper"
       );
-      const messagesPerMinuteHelper = document.getElementById(
-        "messagesPerMinuteHelper"
-      );
+      const queueWaveSizeInput = document.getElementById("queueWaveSizeInput");
+      const queueWaveSizeHelper = document.getElementById("queueWaveSizeHelper");
+      const sendCooldownInput = document.getElementById("sendCooldownInput");
+      const sendCooldownHelper = document.getElementById("sendCooldownHelper");
+      const nextSendLabel = document.getElementById("monitorNextSend");
       const dailyMessageLimitInput = document.getElementById("dailyMessageLimitInput");
       const warmupEnabledInput = document.getElementById("warmupEnabledInput");
       const operatingHoursEnabledInput = document.getElementById("operatingHoursEnabledInput");
       const operatingStartInput = document.getElementById("operatingStartInput");
       const operatingEndInput = document.getElementById("operatingEndInput");
+      const operatingDayInputs = document.querySelectorAll("#operatingDaysInput input");
       const defaultCountryCodeInput = document.getElementById("defaultCountryCodeInput");
       const autoReplyEnabledInput = document.getElementById("autoReplyEnabledInput");
       const autoReplyMessageInput = document.getElementById("autoReplyMessageInput");
@@ -972,11 +1018,14 @@
         inputGuardEnabled: true,
         autoSender: false,
         fetchIntervalMs: FETCH_INTERVAL_MS,
-        messagesPerMinute: null,
+        sendCooldownMs: null,
+        queueWaveSize: null,
+        nextSendAt: null,
         whatsappWebStatus: "Memuat WA Web…",
         dailyMessageLimit: null,
         warmupEnabled: false,
         operatingHoursEnabled: false, operatingStart: "08:00", operatingEnd: "20:00",
+        operatingDays: [0, 1, 2, 3, 4, 5, 6],
         defaultCountryCode: "62",
         autoReply: false, autoReplyMessage: "", autoReplyKeywords: "", autoReplyCooldownMinutes: 60, autoReplyRules: [],
         counts: { total: 0, pending: 0, done: 0 },
@@ -1004,11 +1053,13 @@
           const diffMs = target.getTime() - Date.now();
           if (diffMs <= 0) return "Segera";
           const totalSeconds = Math.max(0, Math.round(diffMs / 1000));
-          const minutes = Math.floor(totalSeconds / 60);
+          const hours = Math.floor(totalSeconds / 3600);
+          const minutes = Math.floor((totalSeconds % 3600) / 60);
           const seconds = totalSeconds % 60;
-          return `${String(minutes).padStart(2, "0")}:${String(
+          const mmss = `${String(minutes).padStart(2, "0")}:${String(
             seconds
           ).padStart(2, "0")}`;
+          return hours ? `${hours}:${mmss}` : mmss;
         } catch {
           return targetIso;
         }
@@ -1024,6 +1075,38 @@
         const num = Number(value);
         if (!Number.isFinite(num) || num <= 0) return null;
         return Math.max(1, Math.floor(num));
+      }
+
+      function sanitizeMonitorCooldownMs(value) {
+        const num = Number(value);
+        if (!Number.isFinite(num) || num < 1000) return null;
+        return Math.round(num / 1000) * 1000;
+      }
+
+      function formatDurationSeconds(totalSeconds) {
+        const minutes = Math.floor(totalSeconds / 60);
+        const seconds = totalSeconds % 60;
+        if (!minutes) return `${seconds} detik`;
+        return seconds ? `${minutes} menit ${seconds} detik` : `${minutes} menit`;
+      }
+
+      function updateNextSendLabel() {
+        if (!nextSendLabel) return;
+        const cooldownMs = sanitizeMonitorCooldownMs(monitorState.sendCooldownMs);
+        nextSendLabel.hidden = !cooldownMs;
+        if (!cooldownMs) return;
+        const pending = Number(monitorState.counts?.pending || 0);
+        if (!pending) {
+          nextSendLabel.textContent = "Kirim berikutnya: antrean kosong";
+        } else if (automationState === "paused" || automationState === "stopped") {
+          nextSendLabel.textContent = `Kirim berikutnya: ${automationState === "paused" ? "PAUSED" : "STOPPED"}`;
+        } else {
+          const text = monitorState.nextSendAt
+            ? formatFetchCountdown(monitorState.nextSendAt)
+            : "Segera";
+          nextSendLabel.textContent = `Kirim berikutnya: ${text}`;
+        }
+        nextSendLabel.title = `Cooldown ${formatDurationSeconds(cooldownMs / 1000)} antar pesan.`;
       }
 
       function getActiveFetchInterval() {
@@ -1314,20 +1397,33 @@
         if (fetchIntervalHelper) {
           fetchIntervalHelper.textContent = `Interval get pending aktif ${intervalSeconds} detik.`;
         }
-        const rate = sanitizeMonitorRate(monitorState.messagesPerMinute);
-        if (messagesPerMinuteInput) {
-          messagesPerMinuteInput.value = rate ? rate : "";
+        const waveSize = sanitizeMonitorRate(monitorState.queueWaveSize);
+        if (queueWaveSizeInput) {
+          queueWaveSizeInput.value = waveSize || "";
         }
-        if (messagesPerMinuteHelper) {
-          messagesPerMinuteHelper.textContent = rate
-            ? `Batas ${rate} pesan per menit.`
-            : "Kosongkan agar proses kirim berjalan terus.";
+        if (queueWaveSizeHelper) {
+          queueWaveSizeHelper.textContent = waveSize
+            ? `Maks. ${waveSize} pesan masuk antrean per get pending; sisanya diambil gelombang berikutnya.`
+            : "Kosongkan agar semua pesan pending masuk antrean.";
+        }
+        const cooldownMs = sanitizeMonitorCooldownMs(monitorState.sendCooldownMs);
+        if (sendCooldownInput) {
+          sendCooldownInput.value = cooldownMs ? cooldownMs / 1000 : "";
+        }
+        if (sendCooldownHelper) {
+          const cooldownSeconds = cooldownMs / 1000;
+          sendCooldownHelper.textContent = cooldownMs
+            ? `1 pesan tiap ${formatDurationSeconds(cooldownSeconds)} (maks. ±${Math.floor(3600 / cooldownSeconds)} pesan/jam).`
+            : "Kosongkan agar antrean dikirim beruntun.";
         }
         if (dailyMessageLimitInput) dailyMessageLimitInput.value = monitorState.dailyMessageLimit || "";
         if (warmupEnabledInput) warmupEnabledInput.checked = !!monitorState.warmupEnabled;
         if (operatingHoursEnabledInput) operatingHoursEnabledInput.checked = !!monitorState.operatingHoursEnabled;
         if (operatingStartInput) operatingStartInput.value = monitorState.operatingStart || "08:00";
         if (operatingEndInput) operatingEndInput.value = monitorState.operatingEnd || "20:00";
+        operatingDayInputs.forEach((input) => {
+          input.checked = (monitorState.operatingDays || []).includes(Number(input.value));
+        });
         if (defaultCountryCodeInput) defaultCountryCodeInput.value = monitorState.defaultCountryCode || "62";
         if (autoReplyEnabledInput) autoReplyEnabledInput.checked = !!monitorState.autoReply;
         if (autoReplyMessageInput) autoReplyMessageInput.value = monitorState.autoReplyMessage || "";
@@ -1588,10 +1684,14 @@
           );
         }
 
-        if ("messagesPerMinute" in payload) {
-          monitorState.messagesPerMinute = sanitizeMonitorRate(
-            payload.messagesPerMinute
-          );
+        if ("sendCooldownMs" in payload) {
+          monitorState.sendCooldownMs = sanitizeMonitorCooldownMs(payload.sendCooldownMs);
+        }
+        if ("queueWaveSize" in payload) {
+          monitorState.queueWaveSize = sanitizeMonitorRate(payload.queueWaveSize);
+        }
+        if ("nextSendAt" in payload) {
+          monitorState.nextSendAt = payload.nextSendAt || null;
         }
         if ("whatsappWebStatus" in payload) {
           monitorState.whatsappWebStatus = payload.whatsappWebStatus || "Memuat WA Web…";
@@ -1601,6 +1701,7 @@
         if ("operatingHoursEnabled" in payload) monitorState.operatingHoursEnabled = !!payload.operatingHoursEnabled;
         if ("operatingStart" in payload) monitorState.operatingStart = payload.operatingStart || "08:00";
         if ("operatingEnd" in payload) monitorState.operatingEnd = payload.operatingEnd || "20:00";
+        if (Array.isArray(payload.operatingDays)) monitorState.operatingDays = payload.operatingDays.map(Number);
         if ("defaultCountryCode" in payload) monitorState.defaultCountryCode = payload.defaultCountryCode || "62";
 
         if ("nextFetchAt" in payload) {
@@ -1881,10 +1982,10 @@
               ? Math.max(5, Math.round(intervalSeconds))
               : null;
 
-          const rateValue = messagesPerMinuteInput
-            ? Number(messagesPerMinuteInput.value)
-            : null;
-          const sanitizedRate = sanitizeMonitorRate(rateValue);
+          const queueWaveSize = sanitizeMonitorRate(Number(queueWaveSizeInput?.value));
+          const sendCooldownMs = sanitizeMonitorCooldownMs(
+            Number(sendCooldownInput?.value) * 1000
+          );
 
           const nextIntervalMs =
             sanitizedInterval != null
@@ -1892,7 +1993,8 @@
               : getActiveFetchInterval();
 
           monitorState.fetchIntervalMs = nextIntervalMs;
-          monitorState.messagesPerMinute = sanitizedRate;
+          monitorState.queueWaveSize = queueWaveSize;
+          monitorState.sendCooldownMs = sendCooldownMs;
           const dailyLimit = dailyMessageLimitInput ? sanitizeMonitorRate(Number(dailyMessageLimitInput.value)) : null;
           const warmupEnabled = !!warmupEnabledInput?.checked;
           monitorState.dailyMessageLimit = dailyLimit;
@@ -1903,6 +2005,11 @@
           monitorState.operatingHoursEnabled = operatingHoursEnabled;
           monitorState.operatingStart = operatingStart;
           monitorState.operatingEnd = operatingEnd;
+          const checkedDays = Array.from(operatingDayInputs)
+            .filter((input) => input.checked)
+            .map((input) => Number(input.value));
+          const operatingDays = checkedDays.length ? checkedDays : [0, 1, 2, 3, 4, 5, 6];
+          monitorState.operatingDays = operatingDays;
           const defaultCountryCode = (defaultCountryCodeInput?.value || "").replace(/\D/g, "") || "62";
           monitorState.defaultCountryCode = defaultCountryCode;
           const autoReply = !!autoReplyEnabledInput?.checked;
@@ -1911,10 +2018,11 @@
 
           window.monitorAPI.updateAutomationSettings(monitorState.uid, {
             fetchIntervalMs: nextIntervalMs,
-            messagesPerMinute: sanitizedRate,
+            queueWaveSize,
+            sendCooldownMs,
             dailyMessageLimit: dailyLimit,
             warmupEnabled,
-            operatingHoursEnabled, operatingStart, operatingEnd,
+            operatingHoursEnabled, operatingStart, operatingEnd, operatingDays,
             defaultCountryCode,
             autoReply, autoReplyMessage,
             autoReplyKeywords: (autoReplyKeywordsInput?.value || "").trim(),
@@ -1931,7 +2039,10 @@
       updateFetchButtons();
       updateCountdownLabel();
       if (nextFetchLabel) {
-        setInterval(updateCountdownLabel, 1000);
+        setInterval(() => {
+          updateCountdownLabel();
+          updateNextSendLabel();
+        }, 1000);
       }
 
       if (window.monitorAPI?.onAutomationUpdate) {
