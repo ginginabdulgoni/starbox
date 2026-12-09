@@ -1703,6 +1703,13 @@
         if ("operatingEnd" in payload) monitorState.operatingEnd = payload.operatingEnd || "20:00";
         if (Array.isArray(payload.operatingDays)) monitorState.operatingDays = payload.operatingDays.map(Number);
         if ("defaultCountryCode" in payload) monitorState.defaultCountryCode = payload.defaultCountryCode || "62";
+        // Status pause/stop dipegang renderer; monitor yang dibuka ulang ikut.
+        if (
+          ["running", "paused", "stopped"].includes(payload.automationState) &&
+          payload.automationState !== automationState
+        ) {
+          updateAutomationState(payload.automationState, { notify: false });
+        }
 
         if ("nextFetchAt" in payload) {
           if (payload.nextFetchAt) {
@@ -1806,7 +1813,7 @@
       // Automation control state
       let automationState = "running"; // "running", "paused", "stopped"
 
-      function updateAutomationState(newState) {
+      function updateAutomationState(newState, { notify = true } = {}) {
         automationState = newState;
 
         // Update button states
@@ -1855,7 +1862,7 @@
         }
 
         // Send state to main process
-        if (window.monitorAPI?.controlAutomation) {
+        if (notify && window.monitorAPI?.controlAutomation) {
           window.monitorAPI.controlAutomation(monitorState.uid, newState);
         }
       }

@@ -9,3 +9,6 @@ dist-modules/
 
 # Kredensial server lokal (jangan di-commit)
 server.md
+
+# Indeks lokal codebase-memory
+.codebase-memory/

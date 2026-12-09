@@ -3848,6 +3848,7 @@ function broadcastAutomationMonitor(session = getActiveSession(), extra = {}) {
     operatingEnd: session.operatingEnd || "20:00",
     operatingDays: sanitizeOperatingDays(session.operatingDays),
     defaultCountryCode: sanitizeCountryCode(session.defaultCountryCode),
+    automationState: session.automationState || "running",
     whatsappWebStatus: session.whatsappWebStatus || "Memuat WA Web…",
     ...extraClone,
   };
@@ -5598,6 +5599,8 @@ function stopAutomationLoop() {
 async function runAutomationTickForSession(session) {
   if (!session) return false;
 
+  // Pause/stop dari monitor menahan pengiriman otomatis, bukan hanya fetch.
+  if (session.isPaused) return false;
   if (session.isSending) return false;
   if (!session.pendingUrl) return false;
 
@@ -6302,6 +6305,9 @@ window.addEventListener("DOMContentLoaded", () => {
         return;
       }
 
+      if (["running", "paused", "stopped"].includes(state)) {
+        session.automationState = state;
+      }
       if (state === "running") {
         // Resume automation: pastikan loop berjalan & start timer jika belum berjalan
         session.isPaused = false;
@@ -6319,12 +6325,14 @@ window.addEventListener("DOMContentLoaded", () => {
       } else if (state === "paused") {
         // Pause automation: stop timer tapi jangan hapus session
         stopDeviceFetchTimer(session);
+        clearTimeout(session.sendCooldownTimer);
         session.isPaused = true;
         console.log(`⏸ Automation paused untuk ${uid}`);
       } else if (state === "stopped") {
-        // Stop automation: stop timer dan clear messages
+        // Stop automation: fetch dan pengiriman berhenti sampai Play ditekan
         stopDeviceFetchTimer(session);
-        session.isPaused = false;
+        clearTimeout(session.sendCooldownTimer);
+        session.isPaused = true;
         clearNextAutomationFetch(session);
         broadcastAutomationMonitor(session, {
           typing: false,
